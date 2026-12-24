@@ -1,6 +1,6 @@
 # Twiggy Genie 🍔
 
-**AI-powered food ordering through MCP (Model Context Protocol).**
+**AI-powered food ordering through MCP.**
 
 Twiggy Genie is being developed for India AI Open Round 2. It enables users to discover restaurants, explore menus, manage carts and place food orders using natural-language AI interactions.
 
