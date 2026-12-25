@@ -16,15 +16,19 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "@twiggy/database": "workspace:*",
     "@twiggy/guardrails": "workspace:*",
-    "@twiggy/shared": "workspace:*"
+    "@twiggy/shared": "workspace:*",
+    "zod": "catalog:"
   },
   "devDependencies": {
+    "@twiggy/config": "workspace:*",
     "@types/node": "catalog:",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   }
 }

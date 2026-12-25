@@ -23,6 +23,23 @@ export {
   validateDataset,
 } from './dataset/dataset.js';
 export type { SourceDish, SourceIntent, SourceRestaurant } from './dataset/schemas.js';
+// Model types (User, Restaurant, Dish, Cart, Order, ...).
+export type {
+  AccessToken,
+  Address,
+  Cart,
+  CartItem,
+  Conversation,
+  ConversationMessage,
+  Dish,
+  IdempotencyRecord,
+  Order,
+  OrderConfirmation,
+  OrderItem,
+  OrderStatusEvent,
+  Restaurant,
+  User,
+} from './generated/prisma/client.js';
 // Generated Prisma client: PrismaClient, the Prisma namespace and enums.
 export {
   AccessTokenPurpose,
@@ -33,7 +50,6 @@ export {
   PrismaClient,
   VegType,
 } from './generated/prisma/client.js';
-// Model types (User, Restaurant, Dish, Cart, Order, ...).
 export type * from './generated/prisma/models.js';
 export { type DatabaseInspection, inspectDatabase } from './inspect.js';
 export {
