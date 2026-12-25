@@ -62,6 +62,12 @@ export type OrderStatus = z.infer<typeof OrderStatusSchema>;
 /** Orders above this total (in rupees) require an additional explicit approval. */
 export const HIGH_VALUE_APPROVAL_THRESHOLD_INR = 2000;
 
+/**
+ * Time zone of the dataset's `open_hours` (Indian Standard Time). Opening
+ * hours are always evaluated in this zone, never the server's local zone.
+ */
+export const BUSINESS_TIMEZONE = 'Asia/Kolkata';
+
 /** Required route paths fixed by the competition brief. */
 export const EVAL_TOKEN_PATH = '/api/eval/token';
 export const MCP_PATH = '/mcp';

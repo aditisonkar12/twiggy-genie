@@ -2,7 +2,7 @@
   "name": "@twiggy/guardrails",
   "version": "1.0.0",
   "private": true,
-  "description": "Pure diet, allergen, opening-hours, budget and confirmation policy checks.",
+  "description": "Pure, deterministic diet, allergen, budget, approval-threshold, opening-hours and untrusted-data policies.",
   "type": "module",
   "exports": {
     ".": {
@@ -16,13 +16,16 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
   },
   "dependencies": {
-    "@twiggy/shared": "workspace:*"
+    "@twiggy/shared": "workspace:*",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   }
 }

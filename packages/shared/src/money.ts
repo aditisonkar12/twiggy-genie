@@ -7,7 +7,13 @@
  * multiplication or division, so no rounding error can enter a total.
  */
 
+import { HIGH_VALUE_APPROVAL_THRESHOLD_INR } from './contract.js';
+
 export const PAISE_PER_RUPEE = 100;
+
+/** ₹2,000 in paise. Orders strictly greater than this need additional approval. */
+export const HIGH_VALUE_APPROVAL_THRESHOLD_PAISE =
+  HIGH_VALUE_APPROVAL_THRESHOLD_INR * PAISE_PER_RUPEE;
 
 const RUPEE_AMOUNT = /^(\d+)(?:\.(\d{1,2}))?$/;
 
