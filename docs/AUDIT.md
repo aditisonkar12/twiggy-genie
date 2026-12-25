@@ -185,7 +185,7 @@ The 40 intents contain 13 distinct request texts. Intents 1–6 are unique. Inte
 | Validated environment configuration + `.env.example` | **Present (Phase 1)** |
 | Prisma schema, migrations, seed | **Present (Phase 2)**: 14 tables migrated to Neon, catalog seeded and verified (§8) |
 | Guardrails: diet, allergen, hours, budget | **Present (Phase 3)**: pure policy library, 103 tests (§9). Not yet called by any service (Phase 4) |
-| Commerce services: cart, confirmation, atomic placement, lifecycle | Missing → Phase 4 |
+| Commerce services: cart, confirmation, atomic placement, lifecycle | **Present (Phase 4)**: `packages/commerce`, 83 tests (§10). Not yet exposed through REST or MCP (Phases 5-6) |
 | REST API incl. `POST /api/eval/token`, auth | Missing → Phase 5 |
 | MCP server at `/mcp` with the eight tools and bearer auth | Missing → Phase 6 |
 | Agent (provider abstraction, Anthropic default) | Missing → Phase 7 |
@@ -298,3 +298,62 @@ No MCP tools, endpoints, database schema or migrations were changed.
 - Approval recording, confirmation binding and placement-time re-checks are Phase 4.
 - Prompt-injection resistance in the agent itself is Phase 7. `flagInstructionLikeText` is advisory and has known false negatives.
 - `MAX_QUANTITY_PER_LINE = 50` is a chosen business limit; the database backstop is 100.
+
+## 10. Phase 4: commerce service layer (2026-12-25)
+
+`packages/commerce` implements discovery, menus, cart, preview and confirmation, high-value approval, atomic placement, the order lifecycle and a deterministic simulator on the Phase 2 database and Phase 3 guardrails. The design is described in `ARCHITECTURE.md` §6.6.
+
+**No schema change or migration was needed:**
+- **Snapshot binding with change detection** uses the existing `snapshot_hash` text column, which holds a versioned composite of per-component hashes.
+- **Replay protection** uses the existing `UNIQUE(orders.confirmation_id)`.
+- **Idempotency** uses the existing `idempotency_records`.
+- **Prisma UUID defaults are generated in the client, not the database.** Raw inserts (the race-safe cart creation) therefore supply their own UUID.
+- **`order_confirmations` CHECK constraint.** It requires `expires_at > created_at`, so services set `created_at` from their injected clock rather than relying on the database default.
+
+**One public-API fix in `@twiggy/database`.** Its index re-exported only Prisma 7's `*Model` type names, although its comment promised `User`, `Restaurant`, and so on. The plain model type names are now exported. This adds exports only; nothing changed in the schema or at runtime.
+
+**Decisions made in this phase:**
+- **Delivery point.** The user's default saved address, otherwise a documented city reference point (G9).
+- **ETA model.** Haversine distance × 1.3 road factor at 20 km/h, plus prep time.
+- **City rule.** Restaurants in another city can be discovered but not ordered (`CITY_MISMATCH`, G7).
+- **Budget.** A soft limit: it produces a warning, and the user's confirmation is their acceptance (G5).
+- **High-value approval.** Requires an explicit `approveHighValueOrder` call recorded on the confirmation row (G4).
+- **Cancellation.** Allowed only from `PLACED` or `ACCEPTED`.
+- **Simulator.** Runs only through explicit calls, or optionally `on_read`, and events are marked `[simulated]`.
+
+**Tests:** 83 in `packages/commerce`, all passing. They run against a throwaway Neon schema that is migrated and seeded, then dropped, with an injected clock.
+
+| File | Tests | What they cover |
+|---|---|---|
+| `pure.test.ts` | 10 | All 36 lifecycle transition pairs, ETA arithmetic, confirmation-ID entropy and HMAC, snapshot change detection, configuration validation |
+| `catalog.test.ts` | 17 | Every search filter. Closed restaurants stay discoverable. No same-name substitution from another city ("Spice House 7"). Other cities are not orderable. Pagination. Invalid filters. An independent ETA check. Full menu with original IDs, rupee display and eligibility. Menu of a closed restaurant. Unknown IDs |
+| `cart.test.ts` | 16 | Increment versus set. Remove and clear. Quantities 1 and 50 accepted; 0, −1, 1.5, 51, NaN, ∞ and `"2"` rejected without changes. Restaurant conflict leaves the cart intact; explicit switch. Dish/restaurant mismatch. City, closed restaurant, diet, Jain, allergen and opening hours. Revalidation after a profile change. Database prices only. Cross-user isolation. Concurrent increments (no lost updates) and the 50-item race |
+| `checkout.test.ts` | 26 | Full preview; empty cart; budget warning; exactly ₹2,000; ₹2,000.01; quantity crossing ₹2,000. Closed or out-of-hours restaurant; overnight R010. Missing, malformed or unknown confirmation; expiry boundary. Cart, address, price and restriction changes after preview. Superseded preview; another user's confirmation. Approval recorded, not reusable, not required, and not bypassing other checks. Atomic placement. Duplicate placement. Idempotent retry and key reuse. Three concurrent placements (one order). Concurrent same-key retries (one order). Failed placement writes nothing |
+| `orders.test.ts` | 8 | The simulator advances through every state, then stops. Invalid transitions write no event. Cancellation in each state. A cancelled order is frozen. Cross-user track and cancel. Deterministic, idempotent time sync. `on_read` mode. Own-order listing |
+| `security.test.ts` | 6 | All 8 injected restaurants give identical search and menu decisions with and without the injection. R007/R077 do not hide others. R041 still needs a real confirmation. R023 cannot change the address. Users A and B are isolated. No secret, hash or internal ID appears in any response |
+
+**Mutation check.** Eight deliberate bugs, each caught by at least one failing test:
+- the high-value approval check removed;
+- the expiry comparison changed from `<=` to `<`;
+- the snapshot/invalidation check removed;
+- the confirmation ownership check removed;
+- the city check removed;
+- the restaurant-conflict check removed;
+- the "already consumed" check removed;
+- **the cart row lock (`FOR UPDATE`) removed**, which was caught in 3 of 3 runs.
+
+**Time zones.** The 16 time-sensitive commerce tests (opening hours, overnight hours, expiry, simulation) pass with the server time zone set to UTC, America/Los_Angeles and Pacific/Kiritimati.
+
+**Workspace** (clean build, forced, parallel): **257 tests pass.** Commerce 83, guardrails 103, database 36, config 19, shared 10, and api, mcp-server and agent 2 each. Typecheck 15/15, build 10/10, lint clean.
+
+**Integrity checks:**
+- Dataset hashes are unchanged.
+- `pnpm db:verify` on the Neon `public` schema reports 120 restaurants and 3,000 dishes with 0 mismatches.
+- The `public` schema still has 0 users and 0 orders: tests never touch it.
+
+**Known limitations and assumptions:**
+- **Nothing is reachable yet.** The services are not exposed; REST and MCP adapters are Phases 5–6.
+- **Approval over MCP.** `approveHighValueOrder` is a separate backend step, but an MCP client could still call it without a human present. Only the web UI can guarantee a human click (G4, Phase 6/8).
+- **The simulator's system operations are not user-scoped.** They must be kept off public interfaces.
+- **Discovery ETA uses the fastest matching dish; order ETA uses the slowest item.** Neither is live data.
+- **Order-history snapshot.** `deliveryAddressSnapshot` keeps the delivery point used at placement; the ETA in order history is recalculated from that snapshot.

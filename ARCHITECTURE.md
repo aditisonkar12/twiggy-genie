@@ -224,6 +224,87 @@ A pure, deterministic library with no I/O, no clock reads, and no dependency on 
 - **The caller supplies the authenticated profile and the instant.** A model-supplied diet, allergen list or time is never a policy input.
 - **Availability results label restaurants; they never filter them.** Discovery stays complete, and only ordering is gated.
 
+### 6.6 Commerce service layer (`packages/commerce`, Phase 4)
+
+`createCommerceService({ prisma, config, now? })` returns the service. Every customer operation takes the **authenticated user ID** as its first argument. The caller's auth layer (Phase 5) supplies it; it never comes from request or tool data. Every operation returns `Result<T>`, which is `{ ok: true, data }` or `{ ok: false, error: { code, message, details, violations } }`. Business failures are never thrown. Messages carry only IDs and structured values.
+
+| Area | Operations |
+|---|---|
+| Discovery | `searchRestaurants(userId, { city?, cuisine?, query?, diet?, allergens?, maxPricePaise?, maxPriceBand?, minRating?, maxEtaMinutes?, limit≤50, offset })`, `getRestaurant`, `getMenu(userId, restaurantId, { maxPricePaise?, maxSpiceLevel?, onlyEligible? })` |
+| Cart | `viewCart`, `addItem({ dishId, quantity?, restaurantId? })` (**increments**), `setItemQuantity({ dishId \| itemId, quantity })` (**sets**), `removeItem`, `clearCart`, `switchRestaurant` |
+| Checkout | `previewOrder`, `approveHighValueOrder({ confirmationId })`, `placeOrder({ confirmationId, idempotencyKey? })` |
+| Orders | `trackOrder`, `listOrders`, `cancelOrder(userId, orderId, { reason? })` |
+| System only | `simulator.advanceOrder`, `simulator.syncOrderToTime`, `simulator.transitionOrder`. These are not user-scoped and must never be exposed to users or MCP clients |
+
+**Discovery.**
+- **Profile always applies.** The profile's diet and allergens are always applied; request filters can only narrow them.
+- **Matching.** A restaurant matches when at least one of its dishes passes every dish-level filter.
+- **Closed and other-city restaurants stay visible.** They are returned with `orderable: false` and `notOrderableReasons`. Other cities appear only when explicitly requested, and are never orderable (`CITY_MISMATCH`).
+- **No similar-name fallback.** `query` searches only the requested city and never substitutes a restaurant from another city.
+- **Text fields are untrusted.** Names, cuisines and descriptions are returned verbatim and must be serialized with `serializeUntrustedData` before reaching a model.
+
+**ETA.**
+- **Formula.** prep minutes + `ceil(haversine km × 1.3 ÷ 20 km/h × 60)` (`TRAVEL_MODEL`). Prep, travel and total are returned separately. There is no live traffic data.
+- **Delivery point.** The user's default saved address, otherwise a documented city reference point (`CITY_REFERENCE_POINTS`).
+- **Which prep time.** Search uses the fastest matching dish; an order uses its slowest item.
+
+**Cart.**
+- **Locking.** One cart per user, created race-safely with `INSERT … ON CONFLICT DO NOTHING`. Every mutation locks the cart row (`SELECT … FOR UPDATE`) inside one transaction.
+- **Quantities.** Lines hold 1–50 (`MAX_QUANTITY_PER_LINE`). An increment that would pass 50 is rejected, and nothing changes.
+- **Every add or set re-checks:** city, availability (`Asia/Kolkata`), diet, allergens, and that the dish belongs to the restaurant.
+- **Prices.** Always read from the database; caller-supplied prices are ignored.
+- **One restaurant per cart.** A dish from another restaurant returns `CART_RESTAURANT_CONFLICT` and leaves the cart untouched. Only the explicit `clearCart` or `switchRestaurant` discards items, and `switchRestaurant` validates the new dish *before* clearing.
+- **Every view re-validates every line**, so a later profile or catalog change is flagged rather than passed silently.
+- **Every mutation** bumps `carts.version` and invalidates outstanding confirmations.
+
+**Preview and confirmation.**
+1. `previewOrder` locks the cart and re-runs every check: cart not empty; one restaurant; same city; open now; each dish passes diet and allergens; quantities; prices from the database; totals in paise; budget; ₹2,000 threshold; ETA.
+2. It invalidates older previews of the same cart.
+3. It creates a confirmation ID: `tgc_` + 256 random bits. Only `HMAC-SHA-256(AUTH_SECRET, id)` is stored.
+4. The row binds the user, the cart, the cart version and the total, plus a composite snapshot hash, `v1:<overall>:<cart>:<prices>:<delivery>:<restrictions>`. The composite lets placement report exactly what changed: `CART_CHANGED`, `PRICE_CHANGED`, `ADDRESS_CHANGED` or `RESTRICTIONS_CHANGED`.
+5. The confirmation lasts `CONFIRMATION_TTL_SECONDS` (default 300). It is expired at exactly `expiresAt`.
+6. The plaintext ID is returned once and never stored. Hashes are never returned.
+
+**Budget versus high-value approval.**
+- **The user's own budget is soft.** An over-budget preview carries a `BUDGET_EXCEEDED` warning and the exact overage, and placing with that confirmation is the user's acceptance.
+- **The ₹2,000 rule is hard.** A total strictly above 200000 paise sets `additional_approval_required`, and `placeOrder` refuses (`HIGH_VALUE_APPROVAL_REQUIRED`) until `approveHighValueOrder` records `additional_approval_granted_at` on that same confirmation. Exactly ₹2,000 does not trigger it.
+- **Approval is bound to the confirmation.** It re-validates the snapshot, works only for the owner, cannot carry over to a new preview, and never bypasses another check.
+
+**Placement (one transaction).**
+1. Replay the idempotency key, if one was given.
+2. Lock the confirmation row (`FOR UPDATE`). Check, in order: owner (`CONFIRMATION_INVALID`), consumed, expired, then stale (invalidated or snapshot changed).
+3. Lock the cart and re-run every preview check against current data.
+4. Check approval.
+5. Write: consume the confirmation (`UPDATE … WHERE consumed_at IS NULL`, which must affect exactly 1 row); create the order, its items and the `PLACED` event; clear the cart; invalidate other confirmations; store the idempotency record.
+
+Any failure returns before writing, or throws and rolls back, so a partial order cannot exist. Duplicates are stopped by three layers:
+- the row lock;
+- the `consumed_at` predicate;
+- the database's `UNIQUE(orders.confirmation_id)` and `UNIQUE(idempotency_records.user_id, key)`.
+
+A request that loses a race returns `CONFIRMATION_CONSUMED`, or the original order if it used the same idempotency key. The transaction isolation level is PostgreSQL's default **READ COMMITTED**, with explicit row locks; concurrency safety is covered by tests.
+
+**Lifecycle.**
+- **States.** `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` advance one step at a time (`canTransition`).
+- **Cancellation** is allowed only from `PLACED` or `ACCEPTED`. `DELIVERED` and `CANCELLED` are terminal.
+- **Recording.** Each transition locks the order row and writes an `order_status_events` row; a failed transition writes nothing.
+
+**Simulator.**
+- There is no real delivery partner or GPS. Status changes come only from explicit simulator calls, or from `trackOrder` when `lifecycleSimulation: 'on_read'`.
+- With `syncOrderToTime`, each step takes `ORDER_STATUS_STEP_SECONDS`, and events are timestamped at placement + k × step, so results are deterministic.
+- Simulated events carry the note prefix `[simulated]` and are flagged `simulated: true` in the history.
+- There are no background loops.
+
+**Error codes.** All Phase 3 guardrail codes are reused unchanged. Commerce adds:
+- **Input and identity:** `VALIDATION_ERROR`, `INVALID_FILTERS`, `USER_NOT_FOUND`, `USER_PROFILE_INVALID`, `DELIVERY_LOCATION_UNAVAILABLE`
+- **Catalog:** `RESTAURANT_NOT_FOUND`, `DISH_NOT_FOUND`, `DISH_NOT_IN_RESTAURANT`, `CITY_MISMATCH`
+- **Cart:** `CART_EMPTY`, `CART_ITEM_NOT_FOUND`, `CART_RESTAURANT_CONFLICT`
+- **Confirmation:** `CONFIRMATION_REQUIRED`, `CONFIRMATION_INVALID`, `CONFIRMATION_EXPIRED`, `CONFIRMATION_CONSUMED`, `CONFIRMATION_INVALIDATED`, `APPROVAL_NOT_REQUIRED`, `IDEMPOTENCY_KEY_REUSED`
+- **Changed since preview:** `CART_CHANGED`, `PRICE_CHANGED`, `ADDRESS_CHANGED`, `RESTRICTIONS_CHANGED`
+- **Orders:** `ORDER_NOT_FOUND`, `ORDER_NOT_CANCELLABLE`, `INVALID_STATUS_TRANSITION`
+
+Ownership failures deliberately look like "not found", so IDs cannot be probed.
+
 ## 7. Key workflows
 
 ### Evaluation token
