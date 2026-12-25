@@ -8,6 +8,7 @@ import {
   EnvValidationError,
   findWorkspaceRoot,
   loadRootEnvFile,
+  mcpServerEnvSchema,
   parseEnv,
   webEnvSchema,
 } from './index.js';
@@ -151,6 +152,18 @@ describe('parseEnv', () => {
     expect(() => parseEnv('agent', agentEnvSchema, {})).toThrow(
       /DATABASE_URL: is required[\s\S]*AUTH_SECRET: is required[\s\S]*ANTHROPIC_API_KEY: is required when LLM_PROVIDER=anthropic/,
     );
+  });
+
+  it('order lifecycle simulation: on_read by default, off allowed, anything else rejected', () => {
+    const base = { DATABASE_URL: VALID_DB, AUTH_SECRET: VALID_SECRET };
+    expect(parseEnv('api', apiEnvSchema, base).ORDER_LIFECYCLE_SIMULATION).toBe('on_read');
+    expect(
+      parseEnv('mcp-server', mcpServerEnvSchema, { ...base, ORDER_LIFECYCLE_SIMULATION: 'off' })
+        .ORDER_LIFECYCLE_SIMULATION,
+    ).toBe('off');
+    expect(() =>
+      parseEnv('api', apiEnvSchema, { ...base, ORDER_LIFECYCLE_SIMULATION: 'realtime' }),
+    ).toThrow(/ORDER_LIFECYCLE_SIMULATION/);
   });
 
   it('parses API hardening settings (CORS list, proxy trust, rate limits)', () => {

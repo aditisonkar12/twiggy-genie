@@ -23,9 +23,11 @@ import { type EtaEstimate, estimateEta } from './geo.js';
  * recorded as an order_status_events row.
  *
  * Simulation: there is NO real delivery partner or GPS. Status changes after
- * PLACED come only from the explicit simulator functions below (or from
- * trackOrder when lifecycleSimulation = 'on_read'); their events carry a note
- * starting with "[simulated]". There are no background loops.
+ * PLACED come only from the explicit simulator functions below or, when
+ * lifecycleSimulation = 'on_read', from reads (trackOrder, listOrders) and
+ * cancelOrder, which first bring the order to the status it has at the current
+ * time; their events carry a note starting with "[simulated]". There are no
+ * background loops.
  */
 export const ORDER_LIFECYCLE = [
   'PLACED',
@@ -230,12 +232,23 @@ export async function listOrders(
 ): Promise<Result<OrderSummary[]>> {
   if (!isUuid(userId)) return fail('USER_NOT_FOUND', 'The authenticated user does not exist.');
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? 20), 1), 50);
-  const orders = await ctx.prisma.order.findMany({
-    where: { userId },
-    include: ORDER_INCLUDE,
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    take: limit,
-  });
+  const query = () =>
+    ctx.prisma.order.findMany({
+      where: { userId },
+      include: ORDER_INCLUDE,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit,
+    });
+  let orders = await query();
+  if (ctx.config.lifecycleSimulation === 'on_read') {
+    // Same status as trackOrder would report: bring the open orders on this page up to date.
+    const open = orders.filter((o) => !TERMINAL_STATUSES.includes(o.status));
+    for (const o of open) {
+      const synced = await syncSimulatedOrder(ctx, o.id, ctx.now());
+      if (!synced.ok) return synced;
+    }
+    if (open.length > 0) orders = await query();
+  }
   return ok(orders.map(toOrderSummary));
 }
 
@@ -253,6 +266,18 @@ export async function cancelOrder(
   if (!parsed.success)
     return fail('VALIDATION_ERROR', 'The cancellation reason must be at most 200 characters.');
   const note = `Cancelled by customer${parsed.data.reason ? `: ${parsed.data.reason}` : ''}`;
+  if (ctx.config.lifecycleSimulation === 'on_read') {
+    // Judge cancellability on the status the order has NOW (an order that has
+    // reached PREPARING can no longer be cancelled). Ownership is checked first:
+    // the simulator itself is not user-scoped.
+    const owned = await ctx.prisma.order.findFirst({
+      where: { id: orderId, userId },
+      select: { id: true },
+    });
+    if (!owned) return notFound();
+    const synced = await syncSimulatedOrder(ctx, orderId, ctx.now());
+    if (!synced.ok) return synced;
+  }
   const result = await ctx.prisma.$transaction(
     (tx) => applyTransition(ctx, tx, orderId, 'CANCELLED', note, ctx.now(), userId),
     TX_OPTIONS,
@@ -320,6 +345,10 @@ export async function syncSimulatedOrder(
 ): Promise<Result<OrderSummary>> {
   if (!isUuid(orderId)) return notFound();
   return ctx.prisma.$transaction(async (tx) => {
+    // Lock the order row BEFORE reading its status: concurrent syncs of the same
+    // order (overlapping tracking reads) then run one after another, and the
+    // later one sees the already-applied steps instead of failing a stale transition.
+    await tx.$queryRaw`SELECT id FROM ${ctx.t.orders} WHERE id = ${orderId}::uuid FOR UPDATE`;
     let order = await loadOrder(tx, orderId);
     if (!order) return notFound();
     const stepMs = ctx.config.orderStatusStepSeconds * 1000;

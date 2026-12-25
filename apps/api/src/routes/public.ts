@@ -17,6 +17,7 @@ import {
 } from '../auth.js';
 import type { AppDeps } from '../deps.js';
 import { apiError, parseInput } from '../errors.js';
+import { API_TRANSACTION_OPTIONS } from '../transactions.js';
 import { toProfile } from './account.js';
 
 /** Validates raw allergen labels with the Phase 3 rule (no aliases). */
@@ -64,7 +65,7 @@ export async function publicRoutes(app: FastifyInstance, deps: AppDeps): Promise
           now,
         });
         return issued.token;
-      });
+      }, API_TRANSACTION_OPTIONS);
       // Exactly one field. Nothing else (no user ID, expiry or hash) is returned.
       return reply.code(200).send({ token });
     },
@@ -105,7 +106,7 @@ export async function publicRoutes(app: FastifyInstance, deps: AppDeps): Promise
           now,
         });
         return { user: created, session: issued };
-      }));
+      }, API_TRANSACTION_OPTIONS));
     } catch (error) {
       if ((error as { code?: string }).code === 'P2002') {
         throw apiError('EMAIL_TAKEN', 'An account with this email already exists.');

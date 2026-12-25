@@ -19,9 +19,10 @@ export interface CommerceConfig {
   /** Simulated seconds between lifecycle states (ORDER_STATUS_STEP_SECONDS). */
   orderStatusStepSeconds: number;
   /**
-   * 'on_read': trackOrder advances the simulated lifecycle to the current time
-   * before answering (deterministic, no background loop). 'off': only explicit
-   * simulator calls change status.
+   * 'on_read' (ORDER_LIFECYCLE_SIMULATION, the server default): tracking, listing
+   * and cancelling first advance the simulated lifecycle to the current time
+   * (deterministic, no background loop). 'off' (createCommerceConfig default,
+   * used by tests): only explicit simulator calls change status.
    */
   lifecycleSimulation: 'off' | 'on_read';
 }
@@ -66,6 +67,7 @@ export function commerceConfigFromEnv(
     CONFIRMATION_TTL_SECONDS: number;
     DELIVERY_FEE_PAISE: number;
     ORDER_STATUS_STEP_SECONDS: number;
+    ORDER_LIFECYCLE_SIMULATION: 'off' | 'on_read';
   },
   overrides: Partial<CommerceConfig> = {},
 ): CommerceConfig {
@@ -76,6 +78,7 @@ export function commerceConfigFromEnv(
     confirmationTtlSeconds: env.CONFIRMATION_TTL_SECONDS,
     deliveryFeePaise: env.DELIVERY_FEE_PAISE,
     orderStatusStepSeconds: env.ORDER_STATUS_STEP_SECONDS,
+    lifecycleSimulation: env.ORDER_LIFECYCLE_SIMULATION,
     ...overrides,
   });
 }

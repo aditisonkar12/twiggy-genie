@@ -456,7 +456,7 @@ Types come from the packages (`@twiggy/commerce` DTOs, `@twiggy/agent` `AgentEve
 
 **Cart.** The panel loads `GET /cart`; `+`/`−` use `PATCH /cart/items/:id` (set quantity), the bin uses `DELETE /cart/items/:id`, "Clear cart" uses `DELETE /cart`, menu "Add" uses `POST /cart/items`; a `CART_RESTAURANT_CONFLICT` opens a dialog, and only "Clear cart and switch" calls `POST /cart/switch-restaurant`. The cart is re-read after every Genie cart tool result, every reply and every failed change.
 
-**Orders.** `/orders` lists `GET /orders`; `/orders/:id` shows `GET /orders/:id/track` with the lifecycle timeline (a step is marked only if the backend's history contains it), re-read every 30 s while not final, and **Cancel order** (with confirmation) when the backend says `cancellable`.
+**Orders.** `/orders` lists `GET /orders`; `/orders/:id` shows `GET /orders/:id/track` with the lifecycle timeline (a step is marked only if the backend's history contains it), re-read every 30 s while not final, and **Cancel order** (with confirmation) when the backend says `cancellable`. Status progress comes from the commerce simulator (`ORDER_LIFECYCLE_SIMULATION=on_read`, applied when an order is tracked, listed or cancelled); the web app never changes status itself.
 
 ## 7. Key workflows
 

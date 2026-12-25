@@ -240,6 +240,7 @@ What remains model-dependent: the **wording** of replies (for example whether a 
 | Untrusted data | Every SSE event is schema-validated before use; restaurant descriptions (which contain the dataset's prompt injections) are never displayed; all text is rendered as text (React escaping), no HTML injection |
 | Identity | The web app never sends a user ID; all identity comes from the token at the API and agent. Sign-out revokes the token at the API and reloads the page, discarding all in-memory state (tested by switching users in one browser) |
 | Server-only configuration | `API_URL`, `AGENT_URL`, `APP_URL` are read only on the server; there are no `NEXT_PUBLIC_` variables |
+| Forwarding headers not trusted | The BFF does not forward a browser's `X-Forwarded-For` (Next.js keeps a client-supplied value), and its Origin check compares against `APP_URL` and the `Host` it was reached on, never `X-Forwarded-Host`. The API and agent ignore `X-Forwarded-For` unless `TRUST_PROXY=true`; a spoofed header does not buy a new rate-limit budget (tested). Consequence: behind the BFF all browser users share the web server's address for the API's per-IP limits (see `docs/AUDIT.md` §15, issue 4) |
 | Headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy` (geolocation self only, used for the optional "use my current location"); BFF responses are `no-store` |
 
 ## 8. Restaurant availability and time

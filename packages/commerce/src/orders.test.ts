@@ -175,6 +175,128 @@ describeDb('order lifecycle, cancellation and simulator', () => {
     );
   });
 
+  it("'on_read': listing reports the same simulated status as tracking", async () => {
+    const onRead = makeService(prisma, {
+      at: ist('12:00'),
+      config: { lifecycleSimulation: 'on_read', orderStatusStepSeconds: 60 },
+    });
+    const user = await createUser(prisma);
+    expectOk(await onRead.service.addItem(user.id, { dishId: 'D0001' }));
+    const preview = expectOk(await onRead.service.previewOrder(user.id));
+    const order = expectOk(
+      await onRead.service.placeOrder(user.id, { confirmationId: preview.confirmationId }),
+    );
+    onRead.clock.advanceSeconds(125);
+    const listed = expectOk(await onRead.service.listOrders(user.id));
+    expect(listed.find((o) => o.orderId === order.orderId)?.status).toBe('PREPARING');
+    expect(expectOk(await onRead.service.trackOrder(user.id, order.orderId)).status).toBe(
+      'PREPARING',
+    );
+    onRead.clock.advanceSeconds(3600);
+    const done = expectOk(await onRead.service.listOrders(user.id)).find(
+      (o) => o.orderId === order.orderId,
+    );
+    expect(done?.status).toBe('DELIVERED');
+    expect(done?.history.map((h) => h.status)).toEqual([
+      'PLACED',
+      'ACCEPTED',
+      'PREPARING',
+      'OUT_FOR_DELIVERY',
+      'DELIVERED',
+    ]);
+    expect(done?.history.slice(1).every((h) => h.simulated)).toBe(true);
+  });
+
+  it("'on_read': cancellation is judged on the status the order has now, even if it was never tracked", async () => {
+    const onRead = makeService(prisma, {
+      at: ist('12:00'),
+      config: { lifecycleSimulation: 'on_read', orderStatusStepSeconds: 60 },
+    });
+    const place = async () => {
+      const user = await createUser(prisma);
+      expectOk(await onRead.service.addItem(user.id, { dishId: 'D0001' }));
+      const preview = expectOk(await onRead.service.previewOrder(user.id));
+      const order = expectOk(
+        await onRead.service.placeOrder(user.id, { confirmationId: preview.confirmationId }),
+      );
+      return { user, order };
+    };
+    // Reached PREPARING by time (never tracked): no longer cancellable.
+    const late = await place();
+    onRead.clock.advanceSeconds(130);
+    const refused = await onRead.service.cancelOrder(late.user.id, late.order.orderId);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.code).toBe('ORDER_NOT_CANCELLABLE');
+    expect(expectOk(await onRead.service.trackOrder(late.user.id, late.order.orderId)).status).toBe(
+      'PREPARING',
+    );
+
+    // Still ACCEPTED: cancellable; afterwards the order is frozen.
+    const early = await place();
+    onRead.clock.advanceSeconds(70);
+    const cancelled = expectOk(
+      await onRead.service.cancelOrder(early.user.id, early.order.orderId, {
+        reason: 'changed plans',
+      }),
+    );
+    expect(cancelled.status).toBe('CANCELLED');
+    expect(cancelled.history.map((h) => h.status)).toEqual(['PLACED', 'ACCEPTED', 'CANCELLED']);
+    onRead.clock.advanceSeconds(3600);
+    expect(
+      expectOk(await onRead.service.trackOrder(early.user.id, early.order.orderId)).status,
+    ).toBe('CANCELLED');
+  });
+
+  it("'on_read': concurrent tracking of the same order never conflicts and records each step once", async () => {
+    const onRead = makeService(prisma, {
+      at: ist('12:00'),
+      config: { lifecycleSimulation: 'on_read', orderStatusStepSeconds: 60 },
+    });
+    const user = await createUser(prisma);
+    expectOk(await onRead.service.addItem(user.id, { dishId: 'D0001' }));
+    const preview = expectOk(await onRead.service.previewOrder(user.id));
+    const order = expectOk(
+      await onRead.service.placeOrder(user.id, { confirmationId: preview.confirmationId }),
+    );
+    onRead.clock.advanceSeconds(250);
+    const results = await Promise.all([
+      ...Array.from({ length: 4 }, () => onRead.service.trackOrder(user.id, order.orderId)),
+      onRead.service.listOrders(user.id),
+    ]);
+    for (const r of results) {
+      if (!r.ok) throw new Error(`concurrent read failed: ${r.error.code}`);
+    }
+    const tracked = expectOk(await onRead.service.trackOrder(user.id, order.orderId));
+    expect(tracked.status).toBe('DELIVERED');
+    expect(tracked.history.map((h) => h.status)).toEqual([
+      'PLACED',
+      'ACCEPTED',
+      'PREPARING',
+      'OUT_FOR_DELIVERY',
+      'DELIVERED',
+    ]);
+  });
+
+  it("'on_read': another user's cancel attempt neither advances nor reveals the order", async () => {
+    const onRead = makeService(prisma, {
+      at: ist('12:00'),
+      config: { lifecycleSimulation: 'on_read', orderStatusStepSeconds: 60 },
+    });
+    const owner = await createUser(prisma);
+    const other = await createUser(prisma);
+    expectOk(await onRead.service.addItem(owner.id, { dishId: 'D0001' }));
+    const preview = expectOk(await onRead.service.previewOrder(owner.id));
+    const order = expectOk(
+      await onRead.service.placeOrder(owner.id, { confirmationId: preview.confirmationId }),
+    );
+    onRead.clock.advanceSeconds(200);
+    const attempt = await onRead.service.cancelOrder(other.id, order.orderId);
+    expect(attempt.ok).toBe(false);
+    if (!attempt.ok) expect(attempt.error.code).toBe('ORDER_NOT_FOUND');
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.orderId } });
+    expect(stored.status).toBe('PLACED');
+  });
+
   it("lists only the user's own orders, newest first", async () => {
     const user = await createUser(prisma);
     const first = await placeOrder(user.id);

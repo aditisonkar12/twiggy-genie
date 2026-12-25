@@ -11,9 +11,9 @@ export const TEST_ORIGIN = 'http://localhost:3000';
 const databaseUrl = inject('apiDatabaseUrl');
 export const describeDb = databaseUrl ? describe : describe.skip;
 
-export function testPrisma(): PrismaClient {
+export function testPrisma(maxConnections = 6): PrismaClient {
   if (!databaseUrl) throw new Error('No API test database configured');
-  return createPrismaClient({ databaseUrl, maxConnections: 6 });
+  return createPrismaClient({ databaseUrl, maxConnections });
 }
 
 export const ist = (hhmm: string, date = '2026-12-25'): Date =>

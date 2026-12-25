@@ -66,6 +66,12 @@ export const commerceShape = {
   CONFIRMATION_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
   DELIVERY_FEE_PAISE: z.coerce.number().int().min(0).default(0),
   ORDER_STATUS_STEP_SECONDS: positiveSeconds.default(60),
+  /**
+   * on_read: an order's simulated status advances one step every
+   * ORDER_STATUS_STEP_SECONDS after placement, applied when it is tracked,
+   * listed or cancelled. off: status stays PLACED unless cancelled.
+   */
+  ORDER_LIFECYCLE_SIMULATION: z.enum(['off', 'on_read']).default('on_read'),
 };
 
 export const llmShape = {

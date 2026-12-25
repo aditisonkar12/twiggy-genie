@@ -621,3 +621,63 @@ Browser console during the final run: one error, the expected 404 when user B op
 - Mid-stream reconnection is not supported (as documented in Phase 7); an interrupted reply can be re-fetched with "Check again" (same message ID), which replays the stored reply.
 - Payments are not part of the product; the total payable is shown but nothing is charged.
 - Rate limits behind the BFF are shared by all users until a trusted proxy setup is configured (backend issue 4).
+
+## 15. Phase 8 hardening: the four backend issues (2026-12-26)
+
+This pass fixes the backend issues found in §14 and one more found while verifying them. No API, MCP or event contract changed: the same routes, the same eight tools, the same request and response shapes, and the same `POST /api/eval/token` behaviour (verified by diff and by the unchanged contract tests).
+
+### Issue 1: intermittent HTTP 500 on signup (Prisma `P2028`)
+
+- **Investigation.** Timing measurements against a throwaway schema on the remote database: a new pooled connection (TLS to the database region) takes **~0.75–0.95 s**, a warm one ~0.1 s; 20 concurrent transactions on a cold pool of 10 all started within Prisma's default `maxWait` of 2 s. The failing e2e request was the first transaction of a freshly started API with a single request in flight, minutes after the same run had failed to reach the database at all (`P1001`), so it was **not pool exhaustion and not lock contention**: obtaining a connection took longer than 2 s on a degraded network. The same 2 s budget also covers waiting while the pool's connections are busy.
+- **Reproduction.** `apps/api/src/transactions.test.ts`: the pool's connections are held by other transactions for 2.5 s while signup and evaluation-token creation run. **Before the fix: HTTP 500.** After: 201 / 200.
+- **Fix (smallest correct).** `apps/api/src/transactions.ts` defines `API_TRANSACTION_OPTIONS = { maxWait: 10_000 }`, passed to the four interactive transactions in `apps/api/src/routes/public.ts` (evaluation token, signup) and `apps/api/src/routes/account.ts` (address creation, default change). The transactions' contents, atomicity and responses are unchanged; `timeout` keeps Prisma's default. 10 s covers a slow connection with margin and still fails in bounded time (commerce uses 15 s).
+- **Ruled out by test.** A default-address change queued 6 s behind another request's row lock succeeded **before and after** the fix (Prisma does not expire a transaction while its query waits on a lock), so lock waits were not a cause. The test is kept as a guard.
+- **Remaining.** If the database is unreachable for more than 10 s, these requests still fail (with a 500). The Phase 7 intermittent failures under unrestricted parallel load were most likely this; the full suite has only been run with `--concurrency=2` since.
+
+### Issue 2: order lifecycle never advanced
+
+- **Root cause.** The simulator existed (`packages/commerce/src/orders.ts`, `lifecycleSimulation: 'on_read'`), and `ORDER_STATUS_STEP_SECONDS` was documented as the step interval, but `commerceConfigFromEnv` never set `lifecycleSimulation`, so both servers ran with `'off'`.
+- **Fix.**
+  - New setting `ORDER_LIFECYCLE_SIMULATION` (`on_read` default, `off`) in `packages/config/src/schemas.ts`, mapped by `commerceConfigFromEnv` (`packages/commerce/src/config.ts`), documented in `.env.example`, README and `docs/API_CONTRACT.md` §6. Code that builds its own config (all existing tests) keeps `'off'`.
+  - Enabling it exposed two gaps, both fixed in `packages/commerce/src/orders.ts` using the existing simulator (no second one): `listOrders` now syncs the open orders on the page, so the list matches tracking; `cancelOrder` checks ownership, then syncs, so cancellability is judged on the status the order has now (an order that has reached `PREPARING` by time is no longer cancellable, even if nobody tracked it). The simulator is not user-scoped, so ownership is checked before it runs.
+  - **Additional bug found by the e2e run:** concurrent reads of the same order (the UI's refresh overlapping another read) failed with HTTP 409 `INVALID_STATUS_TRANSITION`, because `syncSimulatedOrder` computed the steps from an unlocked read. It now locks the order row before reading. Regression test: 4 concurrent `trackOrder` calls plus a `listOrders` on an order with four steps due; **before the fix it failed with `INVALID_STATUS_TRANSITION`**, now each step is recorded exactly once.
+- **Regression tests** (`packages/commerce/src/orders.test.ts`, +4; `pure.test.ts` mapping; `config.test.ts` +1): listing equals tracking and reaches `DELIVERED` with exactly the five states, later ones marked simulated (**failed before the fix**); cancellation judged on current status, refused after `PREPARING` and allowed while `ACCEPTED`, cancelled orders frozen (**failed before the fix**); another user's cancel attempt neither advances nor reveals the order (guard); concurrent tracking (**failed before the fix**).
+- **End-to-end evidence** (scenario 10, real API with `ORDER_STATUS_STEP_SECONDS=4`): the tracking page, refreshed through the UI, moved **Placed → Accepted → Preparing → Out for delivery → Delivered** (statuses only ever moved forward); the backend history was exactly `PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY, DELIVERED` with the four later steps `simulated: true` and `isTerminal: true`; the order list reported `DELIVERED`. An order cancelled while `PLACED` showed `Cancelled` and stayed cancelled 9 s later (history ends with `CANCELLED`, no later steps). An order left untracked for 9 s showed no cancel button, the UI said it can no longer be cancelled, and the API answered 409 `ORDER_NOT_CANCELLABLE`.
+
+### Issue 3: `TypeError` logged when a client disconnects
+
+- **Reproduction.** With a 30 ms token lookup (the authentication hook) and clients disconnecting after 5 ms: 20 of 20 requests logged `TypeError: Cannot read properties of undefined (reading 'toLowerCase')`; none when clients wait for the answer.
+- **Root cause.** `@fastify/rate-limit` attaches its hook at route level; route-level `onRequest` hooks run after the scope's hooks. In the API and agent, the CORS check and the asynchronous bearer-token lookup therefore run first; if the client disconnects meanwhile, Node clears the socket address, `request.ip` is `undefined`, and the plugin's default key generator (`normalizeIP(request.ip)`) throws.
+- **Fix.** `apps/api/src/rate-limit-key.ts` and `apps/agent/src/rate-limit-key.ts`: `keyGenerator` uses the plugin's own exported `normalizeIP` (so keys are identical to the default, IPv6 grouped by /64), falls back to the raw socket address, and only when no address exists (the client is gone) uses a shared `client-disconnected` key. Registered in `apps/api/src/app.ts` and `apps/agent/src/app.ts`. Plugin order, CORS and limits are unchanged. The standalone MCP server has no asynchronous hook before its limiter and is unchanged.
+- **Regression tests** (`apps/api/src/rate-limit.test.ts`, 5; `apps/agent/src/rate-limit.test.ts`, 3): 30 clients disconnecting during the token lookup produce no error-level log and the server answers the next request normally with CORS (**failed before the fix**, in both apps); authenticated requests still get 429 on the 4th request with a limit of 3, and another address keeps its own budget; the route limits on `/api/auth/logout` and `/api/eval/token` still apply; keys for IPv4, IPv6 /64 grouping and the fallback.
+- **End-to-end:** the final browser runs logged **0** error-level server lines (previously 2–3 per run).
+
+### Issue 4: shared rate limits behind the web server, and proxy trust
+
+- **Findings.**
+  - `TRUST_PROXY` (API and agent) is a boolean passed to Fastify's `trustProxy`; `true` trusts **every** `X-Forwarded-For` hop. The default is `false`, in which case the services use the TCP peer address and ignore the header.
+  - Next.js only sets `X-Forwarded-For` when the request has none (`??=` in `base-server.js`), so a browser can supply any value; the BFF forwarded it unchanged. With the default this was ignored, but anyone enabling `TRUST_PROXY=true` would have let clients choose their own rate-limit identity.
+  - The BFF's CSRF Origin check also accepted a client-supplied `X-Forwarded-Host` (not exploitable: such a header from another site needs a CORS preflight, which is refused, and the cookie is SameSite=Strict; but it trusted a forwarding header).
+- **Changes (web app only).** `apps/web/src/lib/server/upstream.ts` no longer forwards `X-Forwarded-For`, and the Origin check compares against `APP_URL` and the `Host` header only (`config.ts` passes `APP_URL`). The `TRUST_PROXY` comment in `.env.example` now states what `true` trusts. No proxy trust was enabled anywhere.
+- **Tests.** BFF: a client `X-Forwarded-For` is not sent upstream; a spoofed `X-Forwarded-Host` fails the Origin check; `APP_URL`'s origin passes. API and agent: with the default, a request with a spoofed `X-Forwarded-For` gets the same 429 as the real address.
+- **Not resolved (limitation).** Behind the BFF all browser users still share the web server's address for the API's and agent's per-IP limits. A route handler cannot tell a client-supplied `X-Forwarded-For` from one Next.js set and has no access to the socket address, so the web server cannot safely derive a per-user address on its own. A safe setup needs deployment infrastructure: a reverse proxy in front of the web app that **overwrites** `X-Forwarded-For` with the real client address, the web app forwarding that value, and the API and agent reachable only from the web server with `trustProxy` restricted to the web server's address (Fastify accepts an address or CIDR list; `TRUST_PROXY` is currently a boolean and would need that form). This belongs to deployment (Phase 10). Until then, `RATE_LIMIT_AUTH_PER_MINUTE` and `RATE_LIMIT_AGENT_PER_MINUTE` are effectively global for browser traffic.
+
+### Also observed (not changed)
+
+- Requests that **fail** authentication on `/api/v1/*` and the agent's `/v1/*` are rejected by the authentication hook before the route-level limiter counts them, so a flood of well-formed but invalid tokens is not throttled (each costs an HMAC and one indexed lookup). The public auth and evaluation-token routes are limited. Changing the hook order is a design change beyond this pass.
+
+### Verification
+
+- Targeted: API transactions 2, API rate limit 5, agent rate limit 3, commerce orders 12, config 27, web 72, all passing; the four "before" failures were confirmed by running the new tests against the old code.
+- `pnpm test --force --concurrency=2`: **19/19 tasks, 549 tests pass** (+17 since §14): agent 107, guardrails 103, commerce 87, API 73, web 72, database 36, MCP server 29, config 27, shared 10, auth 5. 14 min 6 s.
+- `pnpm typecheck --force` 19/19, `pnpm build --force` 11/11, `pnpm lint` clean (236 files).
+- Web end-to-end (`pnpm --filter @twiggy/web e2e`, real browser, throwaway schema): **11/11 scenarios, 102 checks**, including the new lifecycle scenario; server error-level log lines **0**; browser console: only the expected 404 when user B opens user A's conversation; no uncaught page errors.
+- Neon `public`: 120 restaurants, 3,000 dishes, 0 mismatches; 0 users, tokens, carts, cart items, confirmations, orders, addresses, conversations, messages; 0 leftover test schemas. Dataset hashes unchanged; `.env` untracked; secret scan of the 27 changed or new files found nothing (one pre-existing fake example URL in a config test).
+- Unchanged: `apps/mcp-server` (eight tools and schemas), `packages/database` (schema, migrations), `packages/shared`, `packages/auth`, `packages/guardrails`, `data/source/`; the API route changes are only the transaction-options argument.
+
+### Remaining limitations
+
+- Per-IP limits are shared by all browser users behind the web server (issue 4) until a trusted-proxy deployment.
+- Failed-authentication requests are not rate-limited on authenticated routes (above).
+- The real Anthropic model is still untested (every chat test uses the scripted model).
+- Simulated order status advances only when an order is read or cancelled (no background job); timestamps are still exact (placement + k × step).

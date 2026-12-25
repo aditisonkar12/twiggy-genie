@@ -245,6 +245,35 @@ describe('proxying', () => {
   });
 });
 
+describe('forwarding headers are not trusted', () => {
+  it('a client-supplied X-Forwarded-For is never passed upstream (no client-chosen rate-limit identity)', async () => {
+    const { d, fetchMock } = deps(() => json(200, {}));
+    const request = req('GET', '/bff/api/cart');
+    request.headers.set('x-forwarded-for', '203.0.113.7');
+    await proxyApi(d, request, 'cart');
+    const sent = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    expect(sent.get('x-forwarded-for')).toBeNull();
+  });
+
+  it('a spoofed X-Forwarded-Host cannot satisfy the Origin check; the configured APP_URL can', async () => {
+    const evil = new Request('http://genie.test/bff/api/cart/items', {
+      method: 'POST',
+      headers: {
+        host: 'genie.test',
+        origin: 'https://evil.example',
+        'x-forwarded-host': 'evil.example',
+      },
+    });
+    expect(sameOrigin(evil)).toBe(false);
+    const behindProxy = new Request('http://internal:3000/bff/api/cart/items', {
+      method: 'POST',
+      headers: { host: 'internal:3000', origin: 'https://genie.example.com' },
+    });
+    expect(sameOrigin(behindProxy)).toBe(false);
+    expect(sameOrigin(behindProxy, 'https://genie.example.com')).toBe(true);
+  });
+});
+
 describe('session cookie parsing', () => {
   it('accepts only well-formed tokens', () => {
     expect(

@@ -380,10 +380,23 @@ async function main() {
         // Tracking.
         await placed.getByRole('link', { name: 'Track order' }).click();
         await a.page.getByTestId('order-status').waitFor();
+        // The lifecycle advances in this run (scenario 10), so compare with the backend.
+        const shownStatus = await a.page.getByTestId('order-status').textContent();
+        const tracked = await backend<{ status: string }>(a, `orders/${orders[0]?.orderId}/track`);
+        const LABELS: Record<string, string> = {
+          PLACED: 'Placed',
+          ACCEPTED: 'Accepted',
+          PREPARING: 'Preparing',
+          OUT_FOR_DELIVERY: 'Out for delivery',
+          DELIVERED: 'Delivered',
+        };
+        // The UI was read first, so it may show the same or an earlier state, never a later one.
+        const order = Object.keys(LABELS);
+        const shownIndex = order.findIndex((k) => LABELS[k] === shownStatus);
         check(
           r,
-          (await a.page.getByTestId('order-status').textContent()) === 'Placed',
-          'tracking page shows the backend status (PLACED)',
+          shownIndex >= 0 && shownIndex <= order.indexOf(tracked.body.status),
+          'tracking page shows a real backend status (never ahead of the backend)',
         );
         await shot(a, '05-tracking');
         await a.page.goto('/orders');
@@ -796,6 +809,142 @@ async function main() {
       check(r, scroll, 'no horizontal page scroll');
       await m.context.close();
     });
+
+    await scenario(
+      '10. Order lifecycle progresses PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED; cancellation rules hold',
+      async (r) => {
+        const u = await newUser(browser as Browser);
+        await evalUser(u, 'Bengaluru');
+        const placeViaChat = async () => {
+          await u.page.goto('/');
+          await chat(u, 'add D0001');
+          await chat(u, 'checkout');
+          await lastTurn(u)
+            .getByRole('button', { name: /Confirm and place order/ })
+            .click();
+          await waitIdle(u);
+          await lastTurn(u).getByRole('region', { name: 'Order placed' }).waitFor();
+          const newest = (await ordersOf(u))[0];
+          if (!newest) throw new Error('no order');
+          return newest.orderId;
+        };
+        const LABEL: Record<string, string> = {
+          PLACED: 'Placed',
+          ACCEPTED: 'Accepted',
+          PREPARING: 'Preparing',
+          OUT_FOR_DELIVERY: 'Out for delivery',
+          DELIVERED: 'Delivered',
+          CANCELLED: 'Cancelled',
+        };
+
+        // 1. Full lifecycle, observed on the tracking page (Refresh re-reads GET /orders/:id/track).
+        const first = await placeViaChat();
+        await u.page.goto(`/orders/${first}`);
+        const seen: string[] = [];
+        for (let i = 0; i < 40; i++) {
+          const label = (await u.page.getByTestId('order-status').textContent()) ?? '';
+          if (seen[seen.length - 1] !== label) seen.push(label);
+          if (label === 'Delivered') break;
+          await u.page.waitForTimeout(1_000);
+          await u.page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        }
+        const lifecycle = ['Placed', 'Accepted', 'Preparing', 'Out for delivery', 'Delivered'];
+        check(
+          r,
+          seen[seen.length - 1] === 'Delivered',
+          `tracking page reached Delivered (observed: ${seen.join(' -> ')})`,
+        );
+        check(
+          r,
+          seen.every(
+            (x, i) => i === 0 || lifecycle.indexOf(x) > lifecycle.indexOf(seen[i - 1] ?? ''),
+          ),
+          'statuses only ever moved forward, in lifecycle order',
+        );
+        check(r, seen.length >= 4, 'most intermediate states were visible in the UI');
+        const history = (
+          await backend<{
+            history: { status: string; simulated: boolean; occurredAt: string }[];
+            isTerminal: boolean;
+          }>(u, `orders/${first}/track`)
+        ).body;
+        check(
+          r,
+          JSON.stringify(history.history.map((h) => h.status)) ===
+            JSON.stringify(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED']),
+          'backend history is exactly the five lifecycle states',
+        );
+        check(
+          r,
+          history.history.slice(1).every((h) => h.simulated) && history.isTerminal,
+          'later states are marked simulated; DELIVERED is terminal',
+        );
+        check(
+          r,
+          (await u.page.locator('.timeline .dot.done').count()) === 4 &&
+            (await u.page.locator('.timeline .dot.current').count()) === 1,
+          'timeline marks every reached step',
+        );
+        const listed = (await ordersOf(u)).find((o) => o.orderId === first);
+        check(r, listed?.status === 'DELIVERED', 'order list reports the same status as tracking');
+        await shot(u, '09-delivered');
+
+        // 2. Cancel while PLACED: allowed, and the order stays cancelled.
+        const second = await placeViaChat();
+        await u.page.goto(`/orders/${second}`);
+        await u.page.getByRole('button', { name: 'Cancel order' }).click();
+        await u.page.getByRole('dialog').getByRole('button', { name: 'Cancel order' }).click();
+        await u.page.getByTestId('order-status').filter({ hasText: 'Cancelled' }).waitFor();
+        await u.page.waitForTimeout(9_000);
+        await u.page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        await u.page.waitForTimeout(500);
+        check(
+          r,
+          (await u.page.getByTestId('order-status').textContent()) === LABEL.CANCELLED,
+          'cancelled order stays cancelled (no further simulated steps)',
+        );
+        const cancelledHistory = (
+          await backend<{ history: { status: string }[] }>(u, `orders/${second}/track`)
+        ).body.history.map((h) => h.status);
+        check(
+          r,
+          cancelledHistory[cancelledHistory.length - 1] === 'CANCELLED' &&
+            !cancelledHistory.includes('DELIVERED'),
+          'backend history ends with CANCELLED',
+        );
+
+        // 3. Once past ACCEPTED (by time, never tracked), cancellation is refused in the UI and by the API.
+        const third = await placeViaChat();
+        await u.page.waitForTimeout(9_000);
+        await u.page.goto(`/orders/${third}`);
+        await u.page.getByTestId('order-status').waitFor();
+        check(
+          r,
+          (await u.page.getByRole('button', { name: 'Cancel order' }).count()) === 0,
+          'no cancel button once preparing',
+        );
+        check(
+          r,
+          await u.page.getByText('This order can no longer be cancelled.').isVisible(),
+          'the UI explains it can no longer be cancelled',
+        );
+        const refused = await fetch(`${API_URL}/api/v1/orders/${third}/cancel`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${await token(u)}`,
+            'content-type': 'application/json',
+          },
+          body: '{}',
+        });
+        const refusedBody = (await refused.json()) as { error?: { code?: string } };
+        check(
+          r,
+          refused.status === 409 && refusedBody.error?.code === 'ORDER_NOT_CANCELLABLE',
+          'API refuses cancellation after ACCEPTED (409 ORDER_NOT_CANCELLABLE)',
+        );
+        await u.context.close();
+      },
+    );
   } finally {
     if (browser) await browser.close();
     if (stack) {

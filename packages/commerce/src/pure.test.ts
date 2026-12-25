@@ -170,11 +170,15 @@ describe('configuration', () => {
       CONFIRMATION_TTL_SECONDS: 120,
       DELIVERY_FEE_PAISE: 0,
       ORDER_STATUS_STEP_SECONDS: 30,
+      ORDER_LIFECYCLE_SIMULATION: 'on_read',
     });
     expect(config).toMatchObject({
       enforceOpeningHours: false,
       confirmationTtlSeconds: 120,
       orderStatusStepSeconds: 30,
+      lifecycleSimulation: 'on_read',
     });
+    // Code that builds its own config (tests, scripts) keeps simulation off.
+    expect(createCommerceConfig({ authSecret: 'x'.repeat(32) }).lifecycleSimulation).toBe('off');
   });
 });

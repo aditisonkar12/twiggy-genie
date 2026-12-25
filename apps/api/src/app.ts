@@ -8,6 +8,7 @@ import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastif
 import { authenticateRequest } from './auth.js';
 import type { AppDeps } from './deps.js';
 import { ApiError, redact, registerErrorHandling } from './errors.js';
+import { rateLimitKey } from './rate-limit-key.js';
 import { accountRoutes } from './routes/account.js';
 import { commerceRoutes } from './routes/commerce.js';
 import { publicRoutes } from './routes/public.js';
@@ -79,6 +80,7 @@ export function buildApp(options: ApiOptions): FastifyInstance {
     global: true,
     max: deps.rateLimits.globalPerMinute,
     timeWindow: '1 minute',
+    keyGenerator: rateLimitKey,
     errorResponseBuilder: (_request, context) =>
       new ApiError(429, 'RATE_LIMITED', 'Too many requests. Try again shortly.', {
         retryAfter: context.after,

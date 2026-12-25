@@ -12,6 +12,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppDeps } from '../deps.js';
 import { apiError, parseInput } from '../errors.js';
+import { API_TRANSACTION_OPTIONS } from '../transactions.js';
 import { allergensOrThrow } from './public.js';
 
 /**
@@ -168,7 +169,7 @@ export async function accountRoutes(app: FastifyInstance, deps: AppDeps): Promis
           createdAt: deps.now(),
         },
       });
-    });
+    }, API_TRANSACTION_OPTIONS);
     return reply.code(201).send(toAddress(created));
   });
 
@@ -210,7 +211,7 @@ export async function accountRoutes(app: FastifyInstance, deps: AppDeps): Promis
         data: { isDefault: false },
       });
       return tx.address.update({ where: { id: target.id }, data: { isDefault: true } });
-    });
+    }, API_TRANSACTION_OPTIONS);
     return toAddress(updated);
   });
 }

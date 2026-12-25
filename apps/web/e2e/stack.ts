@@ -120,6 +120,9 @@ export async function startStack(): Promise<Stack> {
           API_PORT: String(PORTS.api),
           HOST: '127.0.0.1',
           ENFORCE_OPENING_HOURS: 'false',
+          // The lifecycle advances every 4 s in this run so it can be observed end to end.
+          ORDER_LIFECYCLE_SIMULATION: 'on_read',
+          ORDER_STATUS_STEP_SECONDS: '4',
           RATE_LIMIT_GLOBAL_PER_MINUTE: '100000',
           RATE_LIMIT_AUTH_PER_MINUTE: '1000',
           RATE_LIMIT_EVAL_TOKEN_PER_MINUTE: '1000',

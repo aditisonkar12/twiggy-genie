@@ -13,6 +13,7 @@ export interface WebServerConfig {
   apiUrl: string;
   agentUrl: string;
   secureCookies: boolean;
+  appUrl: string;
 }
 
 let cached: WebServerConfig | undefined;
@@ -24,6 +25,7 @@ export function serverConfig(): WebServerConfig {
     apiUrl: env.API_URL.replace(/\/+$/, ''),
     agentUrl: env.AGENT_URL.replace(/\/+$/, ''),
     secureCookies: env.NODE_ENV === 'production' && env.APP_URL.startsWith('https://'),
+    appUrl: env.APP_URL,
   };
   return cached;
 }

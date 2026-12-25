@@ -12,6 +12,7 @@ import type { AgentConfig, AgentDeps } from './agent.js';
 import { ConversationStore } from './conversation/store.js';
 import type { LlmProvider } from './llm/types.js';
 import { connectMcp, type McpToolClient } from './mcp/client.js';
+import { rateLimitKey } from './rate-limit-key.js';
 import { AgentHttpError, registerConversationRoutes } from './routes.js';
 
 export const SERVICE_NAME = 'agent';
@@ -108,6 +109,7 @@ export function buildApp(options: AgentAppOptions): FastifyInstance {
     global: true,
     max: options.rateLimitPerMinute ?? 60,
     timeWindow: '1 minute',
+    keyGenerator: rateLimitKey,
     allowList: (request) => request.url === '/health',
   });
 

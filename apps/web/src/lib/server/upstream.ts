@@ -12,6 +12,8 @@ export interface UpstreamDeps {
   apiUrl: string;
   agentUrl: string;
   secureCookies: boolean;
+  /** APP_URL: the public origin of the web app (accepted by the Origin check). */
+  appUrl?: string;
   fetch?: typeof fetch;
 }
 
@@ -34,15 +36,26 @@ export const bffError = (
 
 /**
  * CSRF defence for state-changing requests (on top of SameSite=Strict): the
- * Origin header must be present and name this server.
+ * Origin header must be present and name this server, either its configured
+ * public URL (APP_URL) or the Host it was reached on. Client-controllable
+ * forwarding headers (X-Forwarded-Host) are not consulted.
  */
-export function sameOrigin(request: Request): boolean {
+export function sameOrigin(request: Request, appUrl?: string): boolean {
   if (request.method === 'GET' || request.method === 'HEAD') return true;
   const origin = request.headers.get('origin');
   if (!origin) return false;
-  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
+  const allowed = new Set<string>();
+  const host = request.headers.get('host');
+  if (host) allowed.add(host);
+  if (appUrl) {
+    try {
+      allowed.add(new URL(appUrl).host);
+    } catch {
+      /* invalid APP_URL is rejected at startup */
+    }
+  }
   try {
-    return host !== null && new URL(origin).host === host;
+    return allowed.has(new URL(origin).host);
   } catch {
     return false;
   }
@@ -107,8 +120,9 @@ async function forward(
     accept: stream ? 'text/event-stream, application/json' : 'application/json',
   };
   if (body !== undefined && body.length > 0) headers['content-type'] = 'application/json';
-  const forwardedFor = request.headers.get('x-forwarded-for');
-  if (forwardedFor) headers['x-forwarded-for'] = forwardedFor;
+  // X-Forwarded-For is deliberately NOT forwarded: a browser can set it to any
+  // value (Next.js keeps a client-supplied one), so passing it on would let a
+  // client choose its own rate-limit identity wherever TRUST_PROXY is enabled.
 
   let upstream: Response;
   try {
@@ -155,7 +169,8 @@ export async function proxyApi(
   request: Request,
   path: string,
 ): Promise<Response> {
-  if (!sameOrigin(request)) return bffError(403, 'FORBIDDEN', 'Cross-site request refused.');
+  if (!sameOrigin(request, deps.appUrl))
+    return bffError(403, 'FORBIDDEN', 'Cross-site request refused.');
   if (!isAllowed('api', request.method, path))
     return bffError(404, 'NOT_FOUND', 'Route not found.');
   const token = readSessionToken(request);
@@ -170,7 +185,8 @@ export async function proxyAgent(
   request: Request,
   path: string,
 ): Promise<Response> {
-  if (!sameOrigin(request)) return bffError(403, 'FORBIDDEN', 'Cross-site request refused.');
+  if (!sameOrigin(request, deps.appUrl))
+    return bffError(403, 'FORBIDDEN', 'Cross-site request refused.');
   if (!isAllowed('agent', request.method, path))
     return bffError(404, 'NOT_FOUND', 'Route not found.');
   const token = readSessionToken(request);
@@ -190,7 +206,8 @@ export async function authenticate(
   request: Request,
   kind: AuthKind,
 ): Promise<Response> {
-  if (!sameOrigin(request)) return bffError(403, 'FORBIDDEN', 'Cross-site request refused.');
+  if (!sameOrigin(request, deps.appUrl))
+    return bffError(403, 'FORBIDDEN', 'Cross-site request refused.');
   const doFetch = deps.fetch ?? fetch;
   const path = kind === 'eval' ? '/api/eval/token' : `/api/auth/${kind}`;
   let upstream: Response;
@@ -231,7 +248,8 @@ export async function authenticate(
 
 /** Revokes the token at the API (best effort) and always clears the cookie. */
 export async function logout(deps: UpstreamDeps, request: Request): Promise<Response> {
-  if (!sameOrigin(request)) return bffError(403, 'FORBIDDEN', 'Cross-site request refused.');
+  if (!sameOrigin(request, deps.appUrl))
+    return bffError(403, 'FORBIDDEN', 'Cross-site request refused.');
   const token = readSessionToken(request);
   if (token) {
     await (deps.fetch ?? fetch)(`${deps.apiUrl}/api/auth/logout`, {

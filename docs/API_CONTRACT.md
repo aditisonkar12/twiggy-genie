@@ -143,7 +143,7 @@ All cart routes return the cart view: `{ cartId, version, restaurant, items[], i
 
 **Order:** `{ orderId, status, isTerminal, cancellable, restaurant, items[], subtotalPaise, deliveryFeePaise, totalPaise, *Rupees, delivery, eta, placedAt, history[{status, note, occurredAt, simulated}] }`.
 
-There is no public route that advances order status. The lifecycle simulator is an internal service function only.
+There is no public route that advances order status. Status after `PLACED` is simulated (there is no real delivery partner): with `ORDER_LIFECYCLE_SIMULATION=on_read` (the default), an order advances one step every `ORDER_STATUS_STEP_SECONDS` (default 60) after placement, `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, and the steps are applied when the order is tracked (`GET /orders/:id`, `GET /orders/:id/track`), listed (`GET /orders`) or cancelled. Cancellation is judged on that current status. Simulated history entries have `simulated: true`. With `off`, orders stay `PLACED` unless cancelled. Response shapes are unchanged.
 
 ## 7. Errors
 
