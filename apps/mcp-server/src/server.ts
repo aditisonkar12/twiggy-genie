@@ -1,5 +1,7 @@
+import { commerceConfigFromEnv } from '@twiggy/commerce';
 import { EnvValidationError, loadRootEnvFile, mcpServerEnvSchema, parseEnv } from '@twiggy/config';
-import { buildApp, SERVICE_NAME } from './app.js';
+import { disconnectPrismaClient, getPrismaClient } from '@twiggy/database';
+import { buildMcpApp, SERVICE_NAME } from './app.js';
 
 loadRootEnvFile();
 
@@ -16,12 +18,18 @@ function loadEnv() {
 }
 
 const env = loadEnv();
-const app = buildApp({ logger: { level: env.LOG_LEVEL } });
+const app = buildMcpApp({
+  prisma: getPrismaClient(),
+  commerce: commerceConfigFromEnv(env),
+  authSecret: env.AUTH_SECRET,
+  logger: { level: env.LOG_LEVEL },
+});
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
   app.log.info({ signal }, 'shutting down');
   try {
     await app.close();
+    await disconnectPrismaClient();
     process.exit(0);
   } catch (error) {
     app.log.error(error, 'error during shutdown');

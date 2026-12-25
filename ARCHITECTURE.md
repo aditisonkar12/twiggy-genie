@@ -323,6 +323,33 @@ A Fastify 5 application built by `buildApp(options)`. Its dependencies (Prisma c
 - **Request shapes are shared Zod schemas** in `@twiggy/shared` (`EvalTokenRequestSchema`, `SignupRequestSchema`, `ProfileUpdateSchema`, `AddressCreateSchema`, …). Allergen labels are validated by the Phase 3 `normalizeUserAllergens`.
 - **The lifecycle simulator is not routed.**
 
+### 6.8 MCP server (`apps/mcp-server`, Phase 6)
+
+**SDK and transport.**
+- Official `@modelcontextprotocol/sdk` 1.32.2 with Streamable HTTP, **stateless**: no sessions and JSON responses. The tool reference is in `docs/MCP_TOOLS.md`.
+- Each authenticated POST gets its own `McpServer` and `StreamableHTTPServerTransport`, created with the eight tools bound to that user and closed when the response ends. This is the SDK's prescribed stateless pattern ("each request must use a fresh transport"). It guarantees that nothing can leak between users or requests.
+
+| Module | Responsibility |
+|---|---|
+| `endpoint.ts` | `registerMcpEndpoint(app, deps, '/mcp')`: bearer verification with `@twiggy/auth`, per-request server, 405 for GET and DELETE |
+| `tools.ts` | `createTwiggyMcpServer({ userId, commerce })`: exactly the eight tools, strict Zod inputs, typed outputs, annotations, instructions |
+| `results.ts` | trusted summary line + `<untrusted-data>` payload; `isError` results with stable codes |
+| `app.ts` / `server.ts` | standalone server on `MCP_PORT` (`/health` + `/mcp`) |
+
+**Where `/mcp` lives.**
+- `apps/api` mounts the **same** `registerMcpEndpoint` at `/mcp`, so `MCP_URL` (`:4000/mcp`) and `/api/*` share one origin, and a token from `POST /api/eval/token` works there directly.
+- The standalone server exposes identical tool definitions.
+
+**`@twiggy/auth` (new in Phase 6).**
+- It contains the single token and password implementation, moved unchanged out of `apps/api`.
+- It exists so the API, which mounts the MCP package, and the MCP server can both use it without a dependency cycle.
+- `apps/api/src/auth.ts` is now Fastify glue over it.
+
+**Boundaries.**
+- The tools are thin adapters over `@twiggy/commerce`; they contain no rules.
+- The simulator is not exposed.
+- High-value approval is recorded only through the REST approval endpoint, not through MCP (`docs/MCP_TOOLS.md` §4).
+
 ## 7. Key workflows
 
 ### Evaluation token

@@ -139,9 +139,20 @@ curl -s -X POST http://localhost:4000/api/v1/orders -H 'authorization: Bearer <t
 
 API tests (`pnpm --filter @twiggy/api test`) run against a throwaway, seeded database schema and never touch your data.
 
+## MCP server
+
+The eight competition tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`) are served over **MCP Streamable HTTP** at `POST /mcp`. It is mounted in the API (`http://localhost:4000/mcp`, i.e. `MCP_URL`) and also runs standalone (`pnpm --filter @twiggy/mcp-server dev` on `MCP_PORT`, default 4001). Every request needs `Authorization: Bearer <token>`, for example a token from `POST /api/eval/token`.
+
+```bash
+npx @modelcontextprotocol/inspector --cli http://localhost:4000/mcp --transport http \
+  --header "Authorization: Bearer <token>" --method tools/list
+```
+
+Cursor and Claude Desktop configuration, the confirmation flow and the high-value approval limitation are described in [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md). Only MCP Inspector has actually been tested.
+
 ## Project Status
 
-Phases 1–5 are complete: workspace, database and seed, guardrails, commerce services, and the REST API with authentication and the evaluation-token endpoint. The MCP server, agent and web UI come in later phases (see [docs/AUDIT.md](docs/AUDIT.md) §5).
+Phases 1–6 are complete: workspace, database and seed, guardrails, commerce services, the REST API with authentication and the evaluation-token endpoint, and the MCP server. The agent and web UI come in later phases (see [docs/AUDIT.md](docs/AUDIT.md) §5).
 
 ## Competition
 

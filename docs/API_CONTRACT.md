@@ -168,6 +168,7 @@ Every error uses one envelope:
 
 ## 8. Other
 
+- `POST /mcp` is the MCP Streamable HTTP endpoint, mounted here so it shares this origin and the same bearer tokens. It is documented in `docs/MCP_TOOLS.md`. `GET /mcp` and `DELETE /mcp` return 405.
 - `GET /health` returns `{ "status": "ok", "service": "api" }` and needs no authentication.
 - **CORS:** only the origins in `CORS_ORIGINS` (default `APP_URL`) receive CORS headers, for methods GET/POST/PATCH/DELETE and headers `Authorization`, `Content-Type` and `Idempotency-Key`.
 - **Global rate limit:** `RATE_LIMIT_GLOBAL_PER_MINUTE` per IP (default 600). Behind a reverse proxy, set `TRUST_PROXY=true`.

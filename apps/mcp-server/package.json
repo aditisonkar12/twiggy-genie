@@ -2,7 +2,7 @@
   "name": "@twiggy/mcp-server",
   "version": "1.0.0",
   "private": true,
-  "description": "Remote MCP server (Streamable HTTP at /mcp) exposing the eight Twiggy tools.",
+  "description": "Remote MCP server (Streamable HTTP at /mcp) exposing the eight Twiggy tools; also mounted by the REST API.",
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -12,15 +12,27 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fastify/rate-limit": "catalog:",
+    "@modelcontextprotocol/sdk": "catalog:",
+    "@twiggy/auth": "workspace:*",
     "@twiggy/commerce": "workspace:*",
     "@twiggy/config": "workspace:*",
+    "@twiggy/database": "workspace:*",
+    "@twiggy/guardrails": "workspace:*",
     "@twiggy/shared": "workspace:*",
-    "fastify": "catalog:"
+    "fastify": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   }
 }

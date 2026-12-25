@@ -3,6 +3,7 @@ import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { type CommerceConfig, createCommerceService } from '@twiggy/commerce';
 import type { PrismaClient } from '@twiggy/database';
+import { registerMcpEndpoint } from '@twiggy/mcp-server';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { authenticateRequest } from './auth.js';
 import type { AppDeps } from './deps.js';
@@ -112,6 +113,18 @@ export function buildApp(options: ApiOptions): FastifyInstance {
   app.get('/health', async () => ({ status: 'ok', service: SERVICE_NAME }));
 
   app.register(async (scope) => publicRoutes(scope, deps));
+
+  // MCP Streamable HTTP at /mcp (MCP_URL): the same implementation as the
+  // standalone MCP server, sharing this app's commerce service. It
+  // authenticates every request itself with @twiggy/auth.
+  app.register(async (scope) =>
+    registerMcpEndpoint(scope, {
+      prisma: deps.prisma,
+      authSecret: deps.authSecret,
+      now: deps.now,
+      commerce: deps.commerce,
+    }),
+  );
 
   // Everything registered in this scope requires a valid bearer token.
   app.register(async (scope) => {

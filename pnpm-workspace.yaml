@@ -12,6 +12,7 @@ allowBuilds:
 # Single source of truth for shared dependency versions.
 # Workspace manifests reference these with "catalog:".
 catalog:
+  "@modelcontextprotocol/sdk": 1.32.2
   "@fastify/cors": 11.4.3
   "@fastify/rate-limit": 11.3.0
   "@node-rs/argon2": 2.2.2

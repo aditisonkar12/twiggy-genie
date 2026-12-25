@@ -14,16 +14,18 @@
   "dependencies": {
     "@fastify/cors": "catalog:",
     "@fastify/rate-limit": "catalog:",
-    "@node-rs/argon2": "catalog:",
+    "@twiggy/auth": "workspace:*",
     "@twiggy/commerce": "workspace:*",
     "@twiggy/config": "workspace:*",
     "@twiggy/database": "workspace:*",
     "@twiggy/guardrails": "workspace:*",
+    "@twiggy/mcp-server": "workspace:*",
     "@twiggy/shared": "workspace:*",
     "fastify": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "catalog:",
     "@types/node": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:",

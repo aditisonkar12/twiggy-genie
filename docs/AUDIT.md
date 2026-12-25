@@ -187,11 +187,11 @@ The 40 intents contain 13 distinct request texts. Intents 1–6 are unique. Inte
 | Guardrails: diet, allergen, hours, budget | **Present (Phase 3)**: pure policy library, 103 tests (§9). Not yet called by any service (Phase 4) |
 | Commerce services: cart, confirmation, atomic placement, lifecycle | **Present (Phase 4)**: `packages/commerce`, 83 tests (§10). Not yet exposed through REST or MCP (Phases 5-6) |
 | REST API incl. `POST /api/eval/token`, auth | **Present (Phase 5)**: `apps/api`, 62 tests (§11) |
-| MCP server at `/mcp` with the eight tools and bearer auth | Missing → Phase 6 |
+| MCP server at `/mcp` with the eight tools and bearer auth | **Present (Phase 6)**: Streamable HTTP, stateless; 29 MCP tests + 4 API-mount tests; MCP Inspector tested (§12) |
 | Agent (provider abstraction, Anthropic default) | Missing → Phase 7 |
 | Genie web UI | Missing → Phase 8 |
 | Evaluation runner (all 40 intents) and hidden-test-style suite | Missing → Phase 9 |
-| External MCP client compatibility | Needs verification → Phases 6 and 10 |
+| External MCP client compatibility | MCP Inspector CLI **tested** (Phase 6). Claude Desktop and Cursor: configuration documented, **not tested** |
 
 ## 6. Decisions and risks
 
@@ -410,3 +410,65 @@ No MCP tools, endpoints, database schema or migrations were changed.
 - **Web sessions.** They use bearer tokens for now. Whether the Next.js server should hold them in an HttpOnly cookie is decided in Phase 8.
 - **Rate limits are in-memory and per process.** A multi-instance deployment needs a shared store (Phase 10).
 - **High-value approval.** `approve-high-value` is an explicit API call, but it cannot prove that a human (rather than an agent) made it. Phases 6 and 8 decide how MCP and the UI present it (G4).
+
+## 12. Phase 6: MCP server (2026-12-25)
+
+`apps/mcp-server` serves the eight competition tools over MCP **Streamable HTTP** using the official `@modelcontextprotocol/sdk` **1.32.2**. It runs **stateless**: each authenticated POST gets its own server instance bound to that user, there are no sessions, and GET and DELETE return 405. The design is in `ARCHITECTURE.md` §6.8 and the reference in `docs/MCP_TOOLS.md`.
+
+**Endpoints:**
+- `POST /mcp` on the API (`MCP_URL`, `:4000/mcp`).
+- `POST /mcp` on the standalone server (`MCP_PORT`, `:4001/mcp`).
+- Both use the same `registerMcpEndpoint`, and a test confirms they expose byte-identical tool definitions.
+
+**One authentication implementation.** The token and password code moved unchanged from `apps/api` into the new `@twiggy/auth` package. The API mounts the MCP package, so MCP could not import from the API without a dependency cycle. Both apps now use `@twiggy/auth`, and `apps/api/src/auth.ts` is Fastify glue over it. All 66 API tests, including the Phase 5 auth tests, pass unchanged.
+
+**Decisions:**
+- **Exactly eight tools, no aliases or additions.** `add_to_cart` has an explicit `mode`: `add` (increment, the default), `set`, `remove`, or `replace_cart` (the user-approved restaurant switch). This covers "make it one" and similar changes without a ninth tool.
+- **Strict inputs.** All tool inputs reject unknown arguments, so `user_id`, prices, totals and statuses can't be passed.
+- **Untrusted payloads.** Every result is a trusted summary line plus the payload inside `<untrusted-data>`, together with `structuredContent`.
+- **High-value approval.** `place_order` never grants it. A pure-MCP flow cannot complete an order above ₹2,000; approval must be recorded through `POST /api/v1/orders/approve-high-value` (a test confirms that MCP placement succeeds only after it). This limitation is documented.
+
+**Bugs found by testing and fixed:**
+1. **Error results with `structuredContent` broke real clients.** The SDK client validates `structuredContent` against the success `outputSchema` even when `isError` is true, so after `listTools()` (which every real client calls) a structured error made the client throw instead of showing the error. The earlier tool tests had not called `listTools()` first.
+   - **Fix:** errors now carry their structured payload in the text block only.
+   - **Prevention:** the test helper calls `listTools()` first, so every tool call is checked the way real clients check it.
+2. **An unsanitised exception path.** The SDK turns a thrown handler error into a tool result containing the raw message. Every handler is now wrapped and returns a generic `INTERNAL_ERROR`; details are only logged, with secrets redacted.
+
+**Tests:**
+
+| File | Tests | What they cover |
+|---|---|---|
+| `mcp-server/transport.test.ts` | 10 | SDK initialize with server info and instructions. **Exactly the eight names in contract order**, each with a strict input schema, output schema and description. Tool invocation. Unknown tool and invalid arguments are tool errors. Stateless behaviour (no session ID; 405 on GET and DELETE). Invalid JSON-RPC, 415, 406, unknown method (−32601). 401 for six bad header forms. Expired and revoked tokens. Evaluation and login tokens accepted. Graceful shutdown |
+| `mcp-server/tools.test.ts` | 10 | Search filters; the closed R013 listed; "Spice House 7" returns no match and no substitution; other cities not orderable. Menu for R001 (dataset values) and for closed R013; unknown ID. add / increment / set / remove; four invalid quantities. Diet, allergen and city refusals. Mixed-restaurant conflict, then `replace_cart`. View cart. Preview with a budget warning. Placement, idempotent replay, consumed confirmation, `"yes"` rejected. Expired confirmation and cart changed after preview. A > ₹2,000 order blocked, with an extra `approve_high_value` argument rejected. Track and cancel; terminal state. Cross-user confirmation, track and cancel |
+| `mcp-server/security.test.ts` | 6 | Two users in parallel stay isolated. A forged `Mcp-Session-Id` carries nothing. Seven forbidden arguments (IDs, prices, totals, status) rejected. All eight injected descriptions appear only inside the untrusted block and change no decision. No secret, hash or user ID in any output or log (trace level). No simulator tool or route |
+| `mcp-server/app.test.ts` | 3 | Standalone `/health`, 401 before any database access, 404 |
+| `api/mcp-mount.test.ts` | 4 | **A token from `POST /api/eval/token` works at the API's `/mcp`** end to end through to placement, and REST sees the same cart. REST approval then lets MCP place a ₹2,058 order. The API and standalone tool definitions are identical. API `/health` unchanged |
+| `auth/auth.test.ts` | 5 | Token format and entropy, HMAC, header parsing, rejection of malformed tokens without a database lookup, Argon2id |
+
+**Mutation check.** Four deliberate bugs, each caught by at least one failing test:
+- `structuredContent` restored on errors;
+- `add_to_cart` input made non-strict;
+- token expiry bypassed at `/mcp`;
+- a ninth (simulator) tool registered.
+
+**External client (actually tested): MCP Inspector CLI 2.18.0** (`npx`), against the compiled standalone server running on a throwaway, seeded schema (dropped afterwards):
+- `tools/list` returned the 8 tools in order.
+- `get_menu R001` returned 25 dishes, with D0001 at ₹343.00.
+- `add_to_cart` returned a total of ₹686.00.
+- A peanut dish returned `isError` with `ALLERGEN_CONFLICT`.
+- **Without a token**, the server answered 401 with `WWW-Authenticate: Bearer`, and the Inspector then attempted interactive OAuth and exited with `auth_required`. This server does not implement OAuth, so clients must be configured with the bearer header.
+- `--strict` reported **0 schema errors and 16 portability warnings**. The warnings are the `additionalProperties: {}` spelling (equivalent to `true`) on the open-ended output objects, plus one nullable field.
+- The Inspector asked for Node ≥ 24.22.1 and warned on 24.5.0, but ran.
+
+**Claude Desktop and Cursor were not tested** (desktop GUI apps). Their configurations are documented in `docs/MCP_TOOLS.md` §5; Claude Desktop needs the `mcp-remote` bridge because its connectors expect OAuth.
+
+**Workspace** (clean build, forced, parallel): **354 tests pass** (previously 318, plus auth 5, MCP 27 and API mount 4): commerce 83, guardrails 103, API 66, database 36, MCP server 29, config 20, shared 10, auth 5, agent 2. No advisory-lock errors, and 0 test schemas left. Typecheck 18/18, build 11/11, lint clean.
+
+**Integrity:** dataset hashes unchanged; Neon `public` has 120 restaurants and 3,000 dishes (0 mismatches) and **0 users, tokens, carts, orders and addresses**.
+
+**Known limitations:**
+- No OAuth.
+- No server-initiated streams (stateless).
+- An approval for orders above ₹2,000 cannot be recorded through MCP.
+- The per-IP rate limit is in memory.
+- Claude Desktop and Cursor are untested.

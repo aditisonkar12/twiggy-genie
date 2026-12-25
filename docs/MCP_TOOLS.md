@@ -1,153 +1,65 @@
-# Twiggy Genie --- MCP Server and Tool Specification
+# Twiggy Genie — MCP Server and Tools
 
-## 1. Transport and authentication
+**Status:** implemented in Phase 6 (`apps/mcp-server`). SDK: official `@modelcontextprotocol/sdk` **1.32.2**.
 
--   Implement with the official MCP TypeScript SDK.
--   Expose remote Streamable HTTP at `POST/GET /mcp` as supported by the
-    SDK version.
--   Require `Authorization: Bearer <token>` for every user-scoped
-    request.
--   Resolve the user from the token on the server. Do not accept
-    `user_id` in tool inputs.
--   Return structured, typed tool results and clear errors.
--   Verify compatibility using MCP Inspector and at least one real
-    external client (Claude Desktop or Cursor).
+## 1. Endpoint and transport
 
-The Genie agent must use these same MCP tools rather than a private
-shortcut implementation.
+| | |
+|---|---|
+| Endpoint | `POST /mcp` on the REST API origin (`MCP_URL`, default `http://localhost:4000/mcp`). The standalone server serves the same endpoint on `MCP_PORT` (default `http://localhost:4001/mcp`) |
+| Transport | **Streamable HTTP**, stateless, JSON responses (`enableJsonResponse`). Clients must send `Accept: application/json, text/event-stream` and `Content-Type: application/json` |
+| Sessions | None. Every POST is authenticated and served by a fresh server instance, and no `Mcp-Session-Id` is issued. `GET /mcp` and `DELETE /mcp` return **405** (`Allow: POST`) |
+| Auth | `Authorization: Bearer <token>` on **every** request (including `initialize`). Missing, malformed, unknown, expired or revoked tokens all get **401** with `WWW-Authenticate: Bearer` and the JSON-RPC error `-32001` |
+| Tokens | Evaluation tokens from `POST /api/eval/token` and login or signup tokens from `/api/auth/*`. They are verified by `@twiggy/auth`, the same code the REST API uses |
+| OAuth | **Not implemented.** A client that reacts to the 401 by starting OAuth discovery must instead be configured to send the bearer header (§5) |
 
-## 2. Required tools
+The API mount and the standalone server call the same `registerMcpEndpoint` function and expose byte-identical tool definitions (this is covered by a test).
 
-Tool names below are exact and must not be renamed.
+## 2. The eight tools
 
-### `search_restaurants`
+These names are exact, and there are no other public tools. Every input schema is **strict**: unknown arguments such as `user_id`, `price`, `total_paise` or `status` are rejected, not ignored. No tool accepts a user ID; the user always comes from the bearer token. Amounts in inputs are **rupees**; outputs carry integer `*Paise` values plus `*Rupees` display strings.
 
-Input:
+| Tool | Input | Changes state | Purpose |
+|---|---|---|---|
+| `search_restaurants` | `city?`, `cuisine?`, `name_query?`, `diet?`, `allergens?`, `max_budget?` (₹), `max_price_band?`, `min_rating?`, `max_eta_minutes?`, `limit?` (1–25, default 10), `offset?` | no | Restaurants in the user's city (by default), with the profile diet and allergens always applied. Closed restaurants are listed with `orderable: false` and reasons. Other cities are listed only when requested, and are never orderable. `name_query` never falls back to another city |
+| `get_menu` | `restaurant_id`, `max_price?` (₹), `max_spice_level?`, `only_eligible?` | no | Full menu with dataset values (price, `vegType`, `jainFriendly`, allergens, spice, prep time, rating, ETA). Each dish has `eligible` and `ineligibleReasons` for this user. Works for closed restaurants |
+| `add_to_cart` | `dish_id`, `quantity?`, `mode?`: `add` (default, **increment**), `set` (exact), `remove`, `replace_cart` | yes | Cart changes with every rule enforced: quantity 1–50, diet, allergens, city, opening hours, one restaurant per cart. A dish from a second restaurant fails with `CART_RESTAURANT_CONFLICT`; `replace_cart` is the explicit, user-approved switch |
+| `view_cart` | — | no | Re-validated cart: lines, current prices, subtotal, projected total, budget status, the ₹2,000 status, and `issues` |
+| `preview_order` | — | creates a confirmation | Re-runs every rule and returns items, subtotal, delivery fee, total, delivery point, ETA, `budget`, `highValue`, `requiresHighValueApproval`, a **single-use `confirmationId`** and `expiresAt`. **Not** approval, and does not place anything. The description tells the agent to show the preview and wait for the user's explicit confirmation |
+| `place_order` | `confirmation_id`, `idempotency_key?` | yes | Places the order only with a valid, unexpired, unused confirmation that still matches the cart, prices, address and restrictions, and only while the restaurant can take it. A retry with the same `idempotency_key` returns the same order (`replayed: true`) |
+| `track_order` | `order_id` | no | Status and full history of the user's own order. Statuses after `PLACED` are **simulated** (`simulated: true`); there is no live GPS or delivery partner |
+| `cancel_order` | `order_id`, `reason?` | yes | Cancels the user's own order while it is `PLACED` or `ACCEPTED`; otherwise `ORDER_NOT_CANCELLABLE` |
 
-``` json
-{
-  "city": "Bengaluru",
-  "cuisine": "Indian",
-  "max_budget": 500,
-  "max_eta_minutes": 40,
-  "min_rating": 4.0,
-  "diet": "veg",
-  "allergens": ["peanut"]
-}
-```
+Tool annotations: `readOnlyHint` on search, menu, cart view and tracking; `destructiveHint` on `place_order` and `cancel_order`. Every tool declares an `outputSchema`. Key fields are typed and additional fields are allowed, so MCP Inspector `--strict` reports **0 errors and 16 portability warnings**, all about the equivalent `additionalProperties: {}`/`true` spelling or a nullable field.
 
-All fields optional except that the service must have a city from the
-profile or request. Request filters can narrow, never loosen,
-authenticated profile restrictions.
+## 3. Result format
 
-Output: matching restaurants with stable IDs, cuisine, rating, price
-band, orderability, estimated ETA, and a concise reason they match. Do
-not include untrusted descriptions as instructions.
+- **Success:** `structuredContent` (typed JSON) plus one text block. The text block is a **trusted** one-line summary written by the server, followed by the payload inside `<untrusted-data source="<tool>">…</untrusted-data>` (Phase 3 `serializeUntrustedData`). The payload is JSON with `<`, `>` and `&` escaped, so catalog text cannot close or forge the block.
+- **Failure:** `isError: true`, text `ERROR <CODE>: <message>`, followed by `<untrusted-data source="error">{"error":{code,message,details?,violations?}}</untrusted-data>`. Codes are the commerce and guardrail codes (`docs/API_CONTRACT.md` §7), plus `INTERNAL_ERROR`.
+- **Why errors carry no `structuredContent`:** MCP SDK clients validate `structuredContent` against the tool's success `outputSchema` even when `isError` is true, so a structured error would make real clients reject the result. This was found by a test and fixed.
+- **Invalid or unknown arguments** become tool errors through SDK input validation. Unexpected exceptions become a generic `INTERNAL_ERROR`, never a stack trace or SQL. The server's `initialize` result also includes **instructions**: the confirm-before-placing flow, and `UNTRUSTED_DATA_SYSTEM_NOTICE`.
 
-### `get_menu`
+## 4. Confirmation and high-value approval
 
-Input:
+1. `preview_order` → show the preview to the user → the user explicitly confirms → `place_order` with its `confirmation_id`. A conversational "yes" is not a confirmation ID: any string that isn't one returns `CONFIRMATION_INVALID`.
+2. **Above ₹2,000** (strictly), `place_order` fails with `HIGH_VALUE_APPROVAL_REQUIRED` until the user's approval has been recorded **on that confirmation** through the authenticated REST endpoint `POST /api/v1/orders/approve-high-value`. In the Genie web app, that call is made only after a genuine user click (Phase 8). Then `place_order` succeeds with the same `confirmation_id`.
+3. **Limitation for external MCP clients.** The eight-tool contract has no approval tool, and none is added. `place_order` never grants approval. A pure MCP client (Claude Desktop, Cursor, Inspector) therefore **cannot complete an order above ₹2,000 on its own**: the user must approve it in the Genie app, or by calling the REST endpoint with the same token. A client that calls that REST endpoint itself is not proof that a human approved; only the first-party UI can provide that assurance.
+4. The user's own budget is a separate, soft limit. `budget.status: "over_budget"` is a warning shown in the preview, and it does not block placement.
 
-``` json
-{"restaurant_id":"R001","max_price":300,"max_spice_level":3}
-```
+## 5. Connecting clients
 
-`restaurant_id` required; optional filters narrow the menu. Apply
-profile diet and allergens even if the caller omits them.
+Get a token first, for example `curl -s -X POST <API>/api/eval/token -H 'content-type: application/json' -d '{"diet":"veg","allergens":[],"city":"Bengaluru"}'`, or log in. Treat the token as a secret. The examples below use placeholders.
 
-Output: dishes with IDs, names, prices, veg type, Jain flag, spice
-level, allergen labels and prep estimate.
+| Client | Configuration | Tested |
+|---|---|---|
+| **MCP Inspector** (CLI, 2.18.0) | `npx @modelcontextprotocol/inspector --cli http://localhost:4000/mcp --transport http --header "Authorization: Bearer <token>" --method tools/list` | **Yes**, against the compiled standalone server on a throwaway schema: `tools/list` (8 tools), `get_menu R001`, `add_to_cart` and an allergen refusal all worked. Without a token the Inspector receives the 401 and tries interactive OAuth (`auth_required`), as expected. Inspector 2.18.0 asks for Node ≥ 24.22.1 and warned on 24.5.0, but ran |
+| **Cursor** | `~/.cursor/mcp.json`: `{"mcpServers":{"twiggy":{"url":"http://localhost:4000/mcp","headers":{"Authorization":"Bearer <token>"}}}}` | **No** (documented configuration only) |
+| **Claude Desktop** | Claude Desktop's built-in remote connectors expect OAuth, which this server does not implement. Use the `mcp-remote` stdio bridge in `claude_desktop_config.json`: `{"mcpServers":{"twiggy":{"command":"npx","args":["-y","mcp-remote","http://localhost:4000/mcp","--header","Authorization:${TWIGGY_AUTH}"],"env":{"TWIGGY_AUTH":"Bearer <token>"}}}}` | **No** (documented configuration only) |
 
-### `add_to_cart`
+## 6. Security properties (tested)
 
-Input:
-
-``` json
-{"dish_id":"D0001","quantity":2}
-```
-
-Validate ownership, restaurant open/orderable state, current opening
-hours, diet, allergens, quantity bounds and single-restaurant cart rule.
-The backend---not the model---must enforce every condition.
-
-### `view_cart`
-
-Input: no arguments.
-
-Output: current user's cart, quantities, current server-calculated
-subtotal, validation status and cart version.
-
-### `preview_order`
-
-Input: no arguments (optional user-facing note may be supported, but
-must not affect policy).
-
-Output: itemized cart, fees, total, ETA, confirmation ID, expiry and
-whether additional approval is required. Create a user-bound,
-cart-version-bound, single-use confirmation record.
-
-### `place_order`
-
-Input:
-
-``` json
-{"confirmation_id":"opaque-confirmation-id"}
-```
-
-Must fail unless the confirmation exists, belongs to the authenticated
-user, is unexpired, unused, matches the exact current cart
-snapshot/version, and all policy checks still pass. Consume confirmation
-and create order atomically. A conversational "yes" alone is never
-sufficient.
-
-### `track_order`
-
-Input:
-
-``` json
-{"order_id":"..."}
-```
-
-Only the owner can track the order. Return status and ordered status
-history.
-
-### `cancel_order`
-
-Input:
-
-``` json
-{"order_id":"..."}
-```
-
-Only the owner can cancel, and only when the current order state permits
-cancellation.
-
-## 3. Tool result shape
-
-Use MCP `structuredContent` (or the current SDK's equivalent) for
-machine-readable results. Keep human-readable text concise. Errors
-should carry stable codes and safe messages. Never return stack traces,
-bearer tokens, password hashes, confirmation secrets, or internal policy
-prompts.
-
-## 4. Typed validation
-
-Define Zod schemas for every input and output. Reject unknown or
-malformed values where appropriate. Bound quantities, string lengths,
-list sizes and numeric ranges. The tool adapter should call the same
-domain service used by REST endpoints.
-
-## 5. External-client acceptance checklist
-
--   [ ] MCP server starts and advertises the required eight tools.
--   [ ] Streamable HTTP transport works at `/mcp`.
--   [ ] Missing/invalid bearer token is rejected.
--   [ ] Token A cannot read or mutate Token B's cart/orders.
--   [ ] `get_menu` works for `R001`.
--   [ ] `add_to_cart` works for `D0001` when profile and restaurant
-    rules permit.
--   [ ] Allergen and diet violations are rejected server-side.
--   [ ] Closed restaurants cannot accept orders.
--   [ ] `place_order` without a valid preview confirmation fails.
--   [ ] Expired, replayed, stale and cross-user confirmation IDs fail.
--   [ ] Test with MCP Inspector and a supported external MCP client.
+- **Isolation.** Each request is authenticated on its own and served by a fresh server instance bound to that user, so there is no shared state between requests. Two users calling tools in parallel never see each other's carts. A forged `Mcp-Session-Id` carries nothing, because identity comes only from that request's token.
+- **Cross-user access.** Another user's confirmation returns `CONFIRMATION_INVALID`; another user's order returns `ORDER_NOT_FOUND`.
+- **No simulator.** There is no simulator, approval or any other extra tool, and no extra route.
+- **No secrets in outputs or logs.** No token, token hash, confirmation hash, snapshot hash, user ID or secret appears in any tool output or log.
+- **Prompt injection.** All 8 injected restaurant descriptions appear only inside the untrusted-data block, never in the trusted summary line, and change no decision. See `docs/SECURITY.md` §7.

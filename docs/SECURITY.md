@@ -28,6 +28,11 @@ Implemented in `apps/api` (Phase 5):
 | Logs | Pino's default request serializer logs only method, URL and host: never headers or bodies. Unexpected errors log name, code and a **redacted** message (token, hash, `$argon2` and connection-string patterns removed). Clients get a generic `INTERNAL_ERROR` |
 | Response guard | An `onSend` hook blocks any response that would contain a `*Hash` field (a defense-in-depth backstop to the DTOs) |
 
+**MCP (Phase 6).** `/mcp` uses the same `@twiggy/auth` verification on every request (`docs/MCP_TOOLS.md` §1 and §6):
+- **No sessions and no shared state.** The server runs stateless, with a fresh server instance per request bound to the token's user. Identity can therefore never carry over between requests or users.
+- **Strict tool inputs.** `user_id`, prices, totals and statuses are rejected as arguments.
+- **No approval through MCP.** MCP cannot grant high-value approval. That remains a separate, authenticated REST action, which only the first-party UI can tie to a human click.
+
 Web sessions currently use bearer tokens. Phase 8 will decide whether the Next.js server keeps them in an HttpOnly, Secure, SameSite cookie, so they are never exposed to browser JavaScript.
 
 ## 3. Dietary policy
