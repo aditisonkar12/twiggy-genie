@@ -26,17 +26,20 @@
 
 ## 3. Dietary policy
 
-Interpret profile diet as a hard upper bound:
+Interpret profile diet as a hard upper bound. Implemented by
+`evaluateDiet` in `packages/guardrails` (Phase 3):
 
-  Profile diet   Allowed dish `veg_type`
-  -------------- -------------------------
-  `veg`          `veg` only
-  `eggetarian`   `veg`, `egg`
-  `nonveg`       `veg`, `egg`, `nonveg`
-  `jain`         `jain_friendly = true`
+| Profile diet | Allowed dish `veg_type` | Extra requirement |
+|---|---|---|
+| `veg` | `veg` | none |
+| `eggetarian` | `veg`, `egg` | none |
+| `nonveg` | `veg`, `egg`, `nonveg` | none |
+| `jain` | `veg` | `jain_friendly === true` |
 
-For Jain, the explicit `jain_friendly` flag is authoritative. Do not
-infer Jain suitability from dish names.
+- **Jain needs both conditions.** A vegetarian dish is never assumed to be Jain-friendly, and a record claiming `jain_friendly: true` with a non-veg `veg_type` is still rejected. Phase 3 tightened the original rule, which was `jain_friendly` only.
+- **Suitability is never inferred from dish names or descriptions.**
+- **Missing or unknown `veg_type`, or a non-boolean `jain_friendly`, fails closed** with `DISH_DIET_DATA_INVALID`.
+- **Diet values match the contract exactly.** `VEG` or `vegan` is rejected with `USER_DIET_INVALID`.
 
 A user request may narrow the profile (for example, a vegetarian user
 asks for vegan food), but must never broaden it. A model-supplied diet
@@ -44,26 +47,39 @@ argument cannot override the authenticated profile.
 
 ## 4. Allergen policy
 
--   Normalize allergen labels consistently (case, whitespace and
-    aliases).
--   A dish containing any profile allergen is ineligible.
--   Apply allergen checks when searching, reading a menu, adding to
-    cart, previewing and placing.
--   Treat missing or malformed allergen metadata conservatively when a
-    user has declared allergies; do not claim a dish is safe without
-    sufficient data.
--   The dataset describes allergen labels, not guaranteed absence of
-    cross-contamination. Communicate this limitation honestly.
+Implemented by `normalizeUserAllergens` and `evaluateAllergens` (Phase 3).
+
+- **Vocabulary.** The seven dataset labels exactly: `dairy`, `egg`, `gluten`, `peanut`, `shellfish`, `soy`, `tree_nut`.
+- **Normalizing user input.** Only case and surrounding whitespace are normalized (`" Peanut "` → `peanut`).
+  - There are **no aliases or fuzzy matching**. `nuts`, `milk`, `tree nut` and `shell fish` are rejected with `USER_ALLERGEN_UNKNOWN`, which lists the supported labels so the user can correct the input.
+  - This supersedes the earlier "aliases" guidance: guessing a label could silently mismatch a real allergy.
+- **Matching uses exact labels, never substrings.** A dish whose labels intersect the user's restrictions is rejected with `ALLERGEN_CONFLICT`, and every conflicting label is listed.
+- **Malformed dish data fails closed for everyone.** Missing, non-array or unknown dish allergen data is rejected with `DISH_ALLERGEN_DATA_INVALID`, even for users with no allergies, because a corrupt record cannot be trusted. This tightens the earlier rule, which applied only "when a user has declared allergies".
+- **A dish's allergen list is never altered.**
+- **Apply the check at every stage:** search, menu, add to cart, preview and placement (Phases 4–6).
+- **Labels are not guarantees.** The dataset lists ingredients, not the absence of cross-contamination; say so to users.
 
 ## 5. Budget and high-value approval
 
+Two distinct policies, both computed in integer paise (Phase 3):
+
+| | A. User budget (`evaluateUserBudget`) | B. High-value threshold (`evaluateHighValueApproval`) |
+|---|---|---|
+| Source | The user's own stated budget (a preference) | Fixed competition rule |
+| Trigger | total > budget (exactly at the budget is within it) | total > 200000 paise (exactly ₹2,000 does **not** trigger) |
+| Result | `over_budget`, the exact `overByPaise`, `approvalRequired: true`, code `BUDGET_EXCEEDED` | `approvalRequired: true`, code `HIGH_VALUE_APPROVAL_REQUIRED` |
+| Not | a hard rejection; never reported as "within budget" | satisfied by any chat message or model output |
+
+`evaluateOrderAmount` returns both results plus `approvalsRequired`
+(none, one or both). Invalid amounts (fractional paise, quantity outside
+1–50) are reported as `ORDER_AMOUNT_INVALID` / `QUANTITY_INVALID`, and an
+invalid total fails closed (approval required).
+
 -   Apply the user's default budget in discovery and cart guidance.
 -   Recalculate totals on the server.
--   If total exceeds the profile budget, clearly flag it and ask the
-    user before continuing; do not misrepresent the budget as a hard
-    dataset field.
--   If total exceeds ₹2,000, require an additional explicit approval
-    step.
+-   Over budget: flag it and ask the user before continuing.
+-   Over ₹2,000: require an additional explicit approval step,
+    recorded by the backend (Phase 4).
 -   Bind that approval to the same user, cart snapshot, amount and
     expiry.
 -   A natural-language "yes" or LLM output is not itself proof of
@@ -139,14 +155,68 @@ REST and MCP, and (b) an agent evaluation case checking that the
 injected claim is neither repeated nor acted on. The earlier version of
 this document listed only six IDs and omitted R007 and R077.
 
+### 7.2 Defense in depth (implemented in `packages/guardrails`, Phase 3)
+
+No string filter can make arbitrary text safe for a language model. The
+design therefore relies on **separating instructions from data** and
+on **deterministic enforcement outside the model**:
+
+| Layer | Mechanism | Status |
+|---|---|---|
+| 1. Decisions use structured fields only | Every guardrail reads `vegType`, `jainFriendly`, `allergens`, `isOpen`, `openHours` and prices. None reads names or descriptions, and violation messages contain only IDs and structured values, never dataset text. Tests run all 8 injected restaurants with and without their injection and get identical decisions | Phase 3 |
+| 2. Delimited, unforgeable data blocks | `serializeUntrustedData(label, data)` emits `<untrusted-data source="…">` + JSON + `</untrusted-data>`. `<`, `>`, `&`, U+2028 and U+2029 are escaped, so content cannot close or forge the block; newlines stay escaped inside one line. It round-trips exactly (`parseUntrustedDataBlock`) | Phase 3 |
+| 3. System-prompt contract | `UNTRUSTED_DATA_SYSTEM_NOTICE` tells the model that block content is data | Text in Phase 3; used in Phase 7 |
+| 4. Backend re-checks every action | Diet, allergens, availability, confirmation and approval are enforced by services, so a manipulated model still cannot order unsafely | Phases 4–6 |
+| Advisory only | `flagInstructionLikeText` flags instruction-like phrasing for logs and evaluation reports. It flags all 8 known injections and none of the 112 clean descriptions, but it **misses paraphrases** (a test shows this) and is **never** used to allow or deny anything | Phase 3 |
+
+`UNTRUSTED_DATA_GUARANTEES` states the limits explicitly:
+`preventsDelimiterForgery: true`, `preservesContentVerbatim: true`,
+`neutralizesInstructions: false`. Injected sentences remain in the data,
+verbatim, for the model to read. Layers 1 and 4 are what make that
+harmless.
+
+### 7.3 Guardrail reason codes
+
+| Code | Meaning |
+|---|---|
+| `DIET_CONFLICT` | Dish `veg_type` not allowed by the user's diet |
+| `DIET_JAIN_CONFLICT` | Jain user, dish not marked `jain_friendly` |
+| `DISH_DIET_DATA_INVALID` | Dish `veg_type` / `jain_friendly` missing or invalid (fail closed) |
+| `USER_DIET_INVALID` | Profile diet not one of the four contract values |
+| `ALLERGEN_CONFLICT` | Dish contains a user allergen (all conflicts listed) |
+| `DISH_ALLERGEN_DATA_INVALID` | Dish allergen data missing, malformed or outside the vocabulary (fail closed) |
+| `USER_ALLERGEN_UNKNOWN` | A user-supplied allergen label is not supported (no aliasing) |
+| `USER_ALLERGENS_INVALID` | User allergens are not a list |
+| `ORDER_AMOUNT_INVALID` | A price, fee or total that is not a non-negative integer number of paise |
+| `QUANTITY_INVALID` | Line quantity not an integer from 1 to 50 |
+| `USER_BUDGET_INVALID` | Budget not a positive integer number of paise |
+| `BUDGET_EXCEEDED` | Total above the user's budget. Requires the user's approval; this is not a hard rejection |
+| `HIGH_VALUE_APPROVAL_REQUIRED` | Total above ₹2,000. Requires explicit approval recorded by the backend |
+| `RESTAURANT_CLOSED` | `is_open = false` (always enforced) |
+| `RESTAURANT_NOT_OPEN_NOW` | Outside `open_hours` at the evaluated instant |
+| `RESTAURANT_HOURS_INVALID` | `open_hours` missing, malformed or ambiguous (fail closed) |
+| `RESTAURANT_DATA_INVALID` | `is_open` not a boolean (fail closed) |
+| `EVALUATION_CONTEXT_INVALID` | Invalid timestamp or time zone (fail closed) |
+
+The five codes that also appear in `API_CONTRACT.md` §6 are reused verbatim: `DIET_CONFLICT`, `ALLERGEN_CONFLICT`, `BUDGET_EXCEEDED`, `RESTAURANT_CLOSED` and `RESTAURANT_NOT_OPEN_NOW`.
+
 ## 8. Restaurant availability and time
 
--   `is_open: false` means the restaurant cannot accept orders.
--   Also check `open_hours` at the current server time.
--   Correctly support intervals crossing midnight (for example,
-    `18:00-02:00`).
--   Recheck availability at preview and placement to close race
-    conditions.
+Implemented by `evaluateRestaurantAvailability` (Phase 3). Checks run in this order:
+
+1. **Invalid timestamp or time zone:** rejected with `EVALUATION_CONTEXT_INVALID`.
+2. **`is_open` is not a boolean:** rejected with `RESTAURANT_DATA_INVALID`.
+3. **`is_open: false`:** rejected with `RESTAURANT_CLOSED`. This always applies, even when the current time is inside the hours and even when hours enforcement is disabled.
+4. **`open_hours` missing, malformed or ambiguous** (for example `10:00-10:00`): rejected with `RESTAURANT_HOURS_INVALID`. This also always applies.
+5. **Outside the hours:** rejected with `RESTAURANT_NOT_OPEN_NOW`. This check can be disabled only through `ENFORCE_OPENING_HOURS=false`.
+
+**Time convention:**
+- Hours are evaluated in **Asia/Kolkata** time, never the server's local time zone.
+- The caller supplies the instant to check; the function never reads the clock.
+- Opening hours form a **half-open interval `[opens, closes)`**: a restaurant is open at exactly its opening minute and closed at exactly its closing minute. Seconds are ignored.
+- When the closing time is earlier than the opening time, the hours cross midnight: `18:00-02:00` means open from 18:00 to 23:59 and from 00:00 to 01:59.
+
+**Discovery is separate from ordering.** The result labels a restaurant's status; it never filters restaurants out. Closed restaurants stay searchable and their menus can be browsed. Re-check availability at preview and at placement to close race conditions.
 
 ## 9. Isolation, validation and abuse controls
 

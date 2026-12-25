@@ -184,7 +184,7 @@ The 40 intents contain 13 distinct request texts. Intents 1–6 are unique. Inte
 | Working monorepo: pnpm + Turborepo + TypeScript | **Present (Phase 1)** |
 | Validated environment configuration + `.env.example` | **Present (Phase 1)** |
 | Prisma schema, migrations, seed | **Present (Phase 2)**: 14 tables migrated to Neon, catalog seeded and verified (§8) |
-| Guardrails: diet, allergen, hours, budget | Missing → Phase 3 |
+| Guardrails: diet, allergen, hours, budget | **Present (Phase 3)**: pure policy library, 103 tests (§9). Not yet called by any service (Phase 4) |
 | Commerce services: cart, confirmation, atomic placement, lifecycle | Missing → Phase 4 |
 | REST API incl. `POST /api/eval/token`, auth | Missing → Phase 5 |
 | MCP server at `/mcp` with the eight tools and bearer auth | Missing → Phase 6 |
@@ -252,3 +252,49 @@ Since Phase 2, `pnpm dataset:check` re-runs the full set of checks in §2 offlin
 6. `pnpm db:verify` found 0 field mismatches, 0 missing rows and 0 extra rows.
 
 The dataset file hashes are unchanged from §1.
+
+## 9. Phase 3: guardrails and policy engine (2026-12-25)
+
+`packages/guardrails` is implemented as a pure, deterministic library: no I/O, no clock reads, no HTTP, MCP, LLM or database dependencies. The API, semantics and reason codes are documented in `ARCHITECTURE.md` §6.5 and `docs/SECURITY.md` §3–5, §7.2–7.3 and §8.
+
+**Conflicts with earlier docs, resolved toward the stricter rule and documented:**
+
+| Earlier text | Now |
+|---|---|
+| Normalize allergen "aliases" | No aliases. Only case and whitespace are normalized; unknown labels return `USER_ALLERGEN_UNKNOWN` with the supported list |
+| Malformed dish allergen data is conservative "when a user has declared allergies" | Always fails closed (`DISH_ALLERGEN_DATA_INVALID`), even for users with no allergies |
+| Jain means `jain_friendly = true` | Jain requires `jain_friendly === true` **and** `veg_type = veg` |
+| Check hours "at the current server time" | Asia/Kolkata wall clock at a caller-supplied instant; half-open `[opens, closes)` interval |
+
+**Shared contract additions** (`@twiggy/shared`):
+- `BUSINESS_TIMEZONE = 'Asia/Kolkata'`
+- `HIGH_VALUE_APPROVAL_THRESHOLD_PAISE`, derived from the existing ₹2,000 constant rather than duplicated
+
+No MCP tools, endpoints, database schema or migrations were changed.
+
+**Tests:** 103 in `packages/guardrails` (all passing).
+
+| File | Tests | What they cover |
+|---|---|---|
+| `dish.test.ts` | 35 | Each diet against real veg, egg, nonveg and Jain records. Forged `jain_friendly` on non-veg dishes. Unknown or missing classifications. Each of the 7 allergens, both ways, across all 3,000 real dishes. No substring matching. Normalization and no aliasing. Malformed dish allergen data. Intents #3 and #12 have no eligible dish |
+| `amounts.test.ts` | 15 | Below, exactly at and one paise over budget. Real multi-line carts. ₹0.29 and ₹0.10 float traps. ₹1,999.99, ₹2,000 and ₹2,000.01. A quantity pushing an order over the threshold. Budget versus high-value approval reported separately |
+| `hours.test.ts` | 25 | Before, at and after opening; at closing. Overnight before and after midnight. UTC date roll-over. Explicit time zones. All 9 closed restaurants at all 24 hours. Invalid hours, flags and context. Discovery labels all 120 restaurants (99 accepting at 12:00 IST) |
+| `untrusted.test.ts` | 28 | All 8 injected restaurants give identical availability and menu eligibility with or without the injection. Hostile serialization (quotes, newlines, delimiter forgery, U+2028). Exact round trip. Explicit limitations (`neutralizesInstructions: false`; a paraphrased injection is missed by the advisory flagger) |
+
+**Additional verification:**
+- **Mutation check.** Seven deliberate bugs were introduced, and each was caught by at least one failing test:
+  - `>` changed to `>=` at the ₹2,000 threshold;
+  - the budget comparison changed to strict `<`;
+  - the closing minute included in the overnight interval;
+  - the `is_open` check removed;
+  - the Jain-flag check removed;
+  - allergen matching changed to substrings;
+  - user-input normalization removed.
+- **Time-zone independence.** The suite passes with the server time zone set to UTC, America/Los_Angeles and Pacific/Kiritimati.
+- **Workspace (clean build, forced, parallel).** 174 tests pass: guardrails 103, database 36, config 19, shared 10, and api, mcp-server and agent 2 each. Typecheck 15/15, build 10/10, lint clean.
+
+**Known limitations:**
+- The guardrails only decide; nothing enforces them yet. Commerce services must call them at search, menu, cart, preview and placement (Phase 4).
+- Approval recording, confirmation binding and placement-time re-checks are Phase 4.
+- Prompt-injection resistance in the agent itself is Phase 7. `flagInstructionLikeText` is advisory and has known false negatives.
+- `MAX_QUANTITY_PER_LINE = 50` is a chosen business limit; the database backstop is 100.

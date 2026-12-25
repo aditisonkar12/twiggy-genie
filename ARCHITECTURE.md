@@ -67,7 +67,7 @@ twiggy-genie/
 │   ├── database/             # Prisma schema, migrations, seed
 │   ├── shared/               # shared types, schemas, errors
 │   ├── commerce/             # domain services and policy enforcement
-│   ├── guardrails/           # diet/allergen/budget/confirmation checks
+│   ├── guardrails/           # pure diet/allergen/budget/hours/untrusted-text policies
 │   └── config/               # validated environment configuration (Zod)
 ├── data/
 │   └── source/               # original supplied dataset; do not edit
@@ -203,6 +203,26 @@ restaurants 1─* dishes (restrict) ; restaurants 1─* carts / orders (restrict
 - `users.city` is free text validated at the API boundary. It isn't an enum, so a future city doesn't require a migration.
 - Quantity upper bound: the database's 100 is a backstop. The business limit is set by the Phase 3 guardrails.
 - Web login sessions reuse `access_tokens` with `purpose = session`.
+
+### 6.5 Guardrails policy engine (`packages/guardrails`, Phase 3)
+
+A pure, deterministic library with no I/O, no clock reads, and no dependency on HTTP, MCP, the LLM or the database. It depends only on `@twiggy/shared` (contract enums, integer-paise helpers, `BUSINESS_TIMEZONE`, `HIGH_VALUE_APPROVAL_THRESHOLD_PAISE`) and Zod. Every decision returns `{ allowed, violations[] }` with stable reason codes (`docs/SECURITY.md` §7.3).
+
+| Concern | Public API |
+|---|---|
+| Profile input | `parsePolicyProfile`, `normalizeUserAllergens` |
+| Diet | `evaluateDiet`, `DIET_ALLOWED_VEG_TYPES` |
+| Allergens | `evaluateAllergens` |
+| Dish eligibility (diet + allergens) | `evaluateDishEligibility` |
+| Money | `calculateOrderTotals`, `evaluateUserBudget`, `evaluateHighValueApproval`, `evaluateOrderAmount`, `MAX_QUANTITY_PER_LINE` |
+| Restaurant availability | `evaluateRestaurantAvailability`, `parseOpeningHours`, `localMinuteOfDay`, `isWithinOpeningHours` |
+| Untrusted text | `untrusted`, `serializeUntrustedData`, `parseUntrustedDataBlock`, `excerptUntrusted`, `UNTRUSTED_DATA_SYSTEM_NOTICE`, `UNTRUSTED_DATA_GUARANTEES`, `flagInstructionLikeText` (advisory only) |
+
+**Policy boundaries:**
+- **The guardrails decide; they do not act.** Persisting carts, recording confirmations and approvals, and rejecting requests belong to the commerce services (Phase 4) and their REST and MCP adapters (Phases 5–6). Those layers must call the guardrails at search, menu, add-to-cart, preview and placement time.
+- **Policy inputs are structured fields only** (`DishPolicyInput`, `RestaurantPolicyInput`), which match the Prisma model field names. Names and descriptions are never inputs to a decision.
+- **The caller supplies the authenticated profile and the instant.** A model-supplied diet, allergen list or time is never a policy input.
+- **Availability results label restaurants; they never filter them.** Discovery stays complete, and only ordering is gated.
 
 ## 7. Key workflows
 
