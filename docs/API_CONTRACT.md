@@ -1,6 +1,6 @@
 # Twiggy Genie — REST API Contract
 
-**Status:** implemented in Phase 5 (`apps/api`). §9 is the Genie agent's chat API (Phase 7, `apps/agent`).
+**Status:** implemented in Phase 5 (`apps/api`). §9 is the Genie agent's chat API (Phase 7, `apps/agent`). §10 lists the web app's backend-for-frontend routes (Phase 8, `apps/web`).
 **Content type:** `application/json` only. Non-JSON bodies are rejected with 415.
 **Body limit:** 64 KB.
 **Authentication:** `Authorization: Bearer <token>` on every route except `/health`, `/api/eval/token` and `/api/auth/*`.
@@ -263,3 +263,21 @@ Payloads never contain tokens, hashes, user IDs, stack traces or model reasoning
 - `GET /health` returns `{ "status": "ok", "service": "agent" }` without authentication.
 - CORS: only `CORS_ORIGINS` (default `APP_URL`), methods GET/POST, headers `Authorization`, `Content-Type`, `Last-Event-ID`; `X-Request-Id` is exposed.
 - Every JSON response carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
+
+## 10. Web app backend-for-frontend (`apps/web`, Phase 8)
+
+The Genie web app's browser code calls only these same-origin routes on the web server. They add no business rules: they forward to §2–§9 unchanged, moving the bearer token between an HttpOnly cookie and the `Authorization` header. External clients and evaluators use the API, MCP and agent directly; these routes are for the web app.
+
+| Route | Behaviour |
+|---|---|
+| `POST /bff/auth/login`, `POST /bff/auth/signup` | Forward the JSON body to `/api/auth/login` / `/api/auth/signup`. On success: `Set-Cookie: genie_session=<token>; Path=/; HttpOnly; SameSite=Strict[; Secure]; Expires=<expiresAt>` and the API's body **without** `token`/`tokenType`, plus `authenticated: true` (200 / 201). Failures: the API's status and error envelope, no cookie |
+| `POST /bff/auth/eval` | Forwards to `POST /api/eval/token` (§1, unchanged); sets the cookie (session cookie, no `Expires`); body `{ "authenticated": true }` |
+| `POST /bff/auth/logout` | Calls `POST /api/auth/logout` with the cookie's token (best effort) and always clears the cookie. 204 |
+| `GET/POST/PATCH/DELETE /bff/api/<path>` | Forwards to `API_URL/api/v1/<path>` with the query string. Only these are allowed (others: 404 `NOT_FOUND`, nothing forwarded): `users/me` (GET, PATCH), `users/me/addresses` (GET, POST), `users/me/addresses/:id` (PATCH, DELETE), `users/me/addresses/:id/default` (POST), `restaurants`, `restaurants/:id`, `restaurants/:id/menu` (GET), `cart` (GET, DELETE), `cart/items` (POST), `cart/items/:id` (PATCH, DELETE), `cart/switch-restaurant` (POST), `orders/approve-high-value` (POST), `orders`, `orders/:id`, `orders/:id/track` (GET), `orders/:id/cancel` (POST). **Not allowed:** `orders/preview` and `orders` (POST): previews and placement go through Genie |
+| `GET/POST /bff/agent/<path>` | Forwards to `AGENT_URL/v1/<path>`: `conversations` (GET, POST), `conversations/:id` (GET), `conversations/:id/messages` (POST; the SSE response is streamed through with `Cache-Control: no-cache, no-store, no-transform` and `X-Accel-Buffering: no`) |
+
+Rules for every BFF route:
+- No session cookie: 401 `UNAUTHORIZED` (nothing forwarded). An upstream 401 also clears the cookie.
+- `POST`/`PATCH`/`DELETE` require an `Origin` header naming this server; otherwise 403 `FORBIDDEN`.
+- Upstream unreachable: 502 `UPSTREAM_UNAVAILABLE` (no internal details). Client disconnect aborts the upstream request.
+- Responses carry `Cache-Control: no-store` and only these upstream headers: `Content-Type`, `Retry-After`, `X-Request-Id`.

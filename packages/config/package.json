@@ -8,6 +8,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./schemas": {
+      "types": "./dist/schemas.d.ts",
+      "default": "./dist/schemas.js"
+    },
+    "./parse-env": {
+      "types": "./dist/parse-env.d.ts",
+      "default": "./dist/parse-env.js"
     }
   },
   "files": [

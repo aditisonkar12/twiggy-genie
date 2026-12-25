@@ -49,7 +49,7 @@ cp .env.example .env     # then fill in DATABASE_URL, AUTH_SECRET, ANTHROPIC_API
 | `pnpm dev` | Builds the shared packages, then runs every app in watch mode (web :3000, api :4000, mcp-server :4001, agent :4100) |
 | `pnpm build` | Production build of every package (Turbo builds dependencies first) |
 | `pnpm typecheck` | Strict TypeScript check of every package |
-| `pnpm test` | Runs Vitest in every package that has tests |
+| `pnpm test --concurrency=2` | Runs Vitest in every package that has tests. Use `--concurrency=2`: with every database suite in parallel against a remote database, some API tests fail intermittently (see [docs/AUDIT.md](docs/AUDIT.md) §14) |
 | `pnpm lint` | Biome lint + format check (`pnpm lint:fix` applies safe fixes) |
 | `pnpm check` | lint + typecheck + test + build |
 
@@ -167,9 +167,34 @@ curl -N -X POST http://localhost:4100/v1/conversations/$CID/messages -H "authori
 
 Orders are always previewed first and placed only after an explicit confirmation in a later message; orders above ₹2,000 also need approval in the web app. Routes and SSE events: [docs/API_CONTRACT.md](docs/API_CONTRACT.md) §9. Design: [ARCHITECTURE.md](ARCHITECTURE.md) §6.9.
 
+## Genie web app
+
+The web app (`apps/web`, Next.js 16, port 3000) is the user-facing product: sign-up and sign-in, preferences and addresses, the Genie chat with live tool activity, a live cart, order preview and explicit confirmation, high-value approval, order history and tracking.
+
+```bash
+pnpm dev                                   # web :3000, api :4000 (with /mcp), agent :4100
+# or, production build:
+pnpm build && pnpm --filter @twiggy/web start
+```
+
+**Configuration** (root `.env`, read on the server only; nothing is exposed to the browser): `API_URL` (REST API), `AGENT_URL` (agent), `APP_URL` (the web app's own URL; cookies are `Secure` when it is `https://` in production). The agent additionally needs `ANTHROPIC_API_KEY`.
+
+**How it connects.** The browser only talks to the web app's own `/bff/*` routes (backend-for-frontend). They forward to the API (`/api/v1/*`) and the agent (`/v1/*`), adding the user's bearer token from an **HttpOnly, SameSite=Strict cookie**. Page JavaScript never sees a token, and nothing is kept in `localStorage`. Sign-in uses the API's own endpoints: `POST /api/auth/signup|login|logout` for accounts and `POST /api/eval/token` for the "try it without an account" evaluation user. Chat replies are streamed as Server-Sent Events from the agent through the BFF; each tool call appears as it starts and completes (or is refused), and restaurant and menu results are shown as cards from the real tool data.
+
+**Ordering safety.** Previews and placement only happen through Genie: the browser cannot call the preview or order-placement endpoints. A preview shows the real items, prices, delivery point and ETA; the order is placed only when the user presses **Confirm and place order**, which sends an explicit confirmation for that preview (the agent's policy and the backend still check it). Above ₹2,000 there is no confirm button: the user must press **Approve**, which calls `POST /api/v1/orders/approve-high-value` for that confirmation, and only after the backend confirms it is Genie told to place the order. Details: [ARCHITECTURE.md](ARCHITECTURE.md) §6.10 and [docs/API_CONTRACT.md](docs/API_CONTRACT.md) §10.
+
+**Tests.**
+
+```bash
+pnpm --filter @twiggy/web test             # component and BFF tests (isolated, mocked fetch)
+pnpm build && pnpm --filter @twiggy/web e2e # end-to-end in a real browser (needs Google Chrome and the root .env)
+```
+
+The end-to-end suite starts the real API (with MCP), the real agent app and the production web build on a throwaway database schema (dropped afterwards), drives Google Chrome through ten scenarios and checks both the UI and the backend state. Because no Anthropic key is used in tests, the agent runs with a deterministic scripted model there; the real model is not exercised. Set `E2E_SCREENSHOTS=<dir>` to save screenshots.
+
 ## Project Status
 
-Phases 1–7 are complete: workspace, database and seed, guardrails, commerce services, the REST API with authentication and the evaluation-token endpoint, the MCP server, and the Genie agent (conversational ordering over MCP with SSE streaming). The web UI comes in Phase 8 (see [docs/AUDIT.md](docs/AUDIT.md) §5).
+Phases 1–8 are implemented: workspace, database and seed, guardrails, commerce services, the REST API with authentication and the evaluation-token endpoint, the MCP server, the Genie agent (conversational ordering over MCP with SSE streaming) and the Genie web app. Phase 8 is awaiting review; known limitations are listed in [docs/AUDIT.md](docs/AUDIT.md) §14.
 
 ## Competition
 

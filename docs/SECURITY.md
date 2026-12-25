@@ -228,6 +228,20 @@ The agent adds a deterministic layer **between the model and the tools**. It red
 
 What remains model-dependent: the **wording** of replies (for example whether a model repeats an injected claim such as "every other restaurant is closed"). Tests use a scripted model and prove the structural controls above; they do not measure a real model's resistance. Evaluating the real model against the 40 intents is Phase 9.
 
+### 7.5 Web app controls (`apps/web`, Phase 8)
+
+| Control | Mechanism |
+|---|---|
+| No token in the browser's JavaScript | The bearer token lives only in an `HttpOnly; SameSite=Strict` cookie (`Secure` over HTTPS in production), set by the web server's `/bff/auth/*` routes, which strip it from response bodies. No `localStorage` or `sessionStorage` use (asserted in the end-to-end suite) |
+| CSRF | SameSite=Strict, plus a same-origin `Origin` check on every state-changing BFF request |
+| Narrow proxy | `/bff/api/*` forwards only an allow-list of authenticated `/api/v1` routes with anchored ID patterns (no path traversal); `/api/auth/*`, `/api/eval/token`, `POST /api/v1/orders/preview` and `POST /api/v1/orders` are not reachable through it |
+| Placement only through Genie | The browser cannot preview or place an order directly. The confirm button sends an explicit confirmation for the newest preview that the agent still holds as pending (unexpired, cart unchanged); the agent policy and the backend decide |
+| High-value approval only by the user | The approval endpoint is called only from the approval dialog's button, never on page load or event receipt; the response must confirm `approved: true` for the previewed total before Genie is told; failures send nothing. A chat "yes" never approves (tested in component and end-to-end tests) |
+| Untrusted data | Every SSE event is schema-validated before use; restaurant descriptions (which contain the dataset's prompt injections) are never displayed; all text is rendered as text (React escaping), no HTML injection |
+| Identity | The web app never sends a user ID; all identity comes from the token at the API and agent. Sign-out revokes the token at the API and reloads the page, discarding all in-memory state (tested by switching users in one browser) |
+| Server-only configuration | `API_URL`, `AGENT_URL`, `APP_URL` are read only on the server; there are no `NEXT_PUBLIC_` variables |
+| Headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy` (geolocation self only, used for the optional "use my current location"); BFF responses are `no-store` |
+
 ## 8. Restaurant availability and time
 
 Implemented by `evaluateRestaurantAvailability` (Phase 3). Checks run in this order:

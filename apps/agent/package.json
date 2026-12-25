@@ -4,6 +4,12 @@
   "private": true,
   "description": "Provider-independent LLM agent: conversation state, MCP tool execution and SSE streaming.",
   "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsx watch --clear-screen=false src/server.ts",

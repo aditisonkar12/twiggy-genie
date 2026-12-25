@@ -417,6 +417,47 @@ A step's assistant record and its tool results are written with one multi-row IN
 
 **Known limitations.** The busy lock and rate limit are per process (one agent instance assumed). Duplicate detection relies on `clientMessageId` (no database unique constraint, to avoid a migration). Clarification detection is a heuristic (the reply ends with `?`). The confirmation classifier is English-only.
 
+### 6.10 Genie web app (`apps/web`, Phase 8)
+
+Next.js 16 (App Router), React 19, plain CSS (design tokens in `src/app/globals.css`, light and dark). No UI framework. The web app holds **no business logic**: the API, the agent and the MCP server stay the source of truth for authentication, preferences, catalog, cart, previews, approvals and orders.
+
+**Backend-for-frontend.** The browser calls only same-origin routes of the web server:
+
+| Route | Forwards to |
+|---|---|
+| `POST /bff/auth/login`, `signup`, `eval` | `POST /api/auth/login`, `/api/auth/signup`, `/api/eval/token` (unchanged contracts) |
+| `POST /bff/auth/logout` | `POST /api/auth/logout`, then clears the cookie |
+| `/bff/api/<path>` | `API_URL/api/v1/<path>` (allow-listed routes only) |
+| `/bff/agent/<path>` | `AGENT_URL/v1/<path>` (conversations; SSE streamed through) |
+
+- The bearer token returned by sign-in is moved into an `HttpOnly; SameSite=Strict` cookie (`Secure` over HTTPS in production) and removed from the response body. Page JavaScript never sees a token; nothing is stored in `localStorage` or `sessionStorage`.
+- State-changing BFF requests must carry a same-origin `Origin` header (CSRF defence on top of SameSite).
+- The REST allow-list deliberately **omits `POST /api/v1/orders/preview` and `POST /api/v1/orders`**: previews and placement happen only through Genie, so the agent's confirmation policy cannot be bypassed from the browser. `POST /api/v1/orders/approve-high-value` is allowed (it is the user's own explicit approval action).
+- A 401 from upstream clears the cookie; the client then returns to `/login`. `src/proxy.ts` (Next 16's middleware) redirects by cookie presence only; real authorization is always the API's.
+- Client disconnects abort the upstream request (the agent then cancels the turn).
+- `API_URL`, `AGENT_URL`, `APP_URL` are read on the server only (`src/lib/server/config.ts`, validated with `webEnvSchema`); no `NEXT_PUBLIC_` variable exists.
+
+| Module | Responsibility |
+|---|---|
+| `lib/server/` | BFF: session cookie, allow-list, forwarding, sign-in/out |
+| `lib/client/http.ts`, `sse.ts`, `events.ts` | Fetch wrapper with the error envelope; SSE parser over `fetch` streams; Zod validation of every SSE event (untrusted input; compile-time check against the agent's `AgentEvent` union) |
+| `lib/chat/model.ts`, `use-chat.ts` | Pure turn model (events and stored history to renderable blocks); the hook that sends messages and reads the stream |
+| `lib/cart/` | Cart store: every change goes to the API; the panel shows the returned cart; version-based reconciliation (an older response never overwrites a newer cart) |
+| `lib/session/`, `lib/conversations/` | Profile and sign-out; conversation list and a bridge so the cart can ask the open chat for a preview |
+| `components/` | Shell (sidebar, drawers), chat (turns, tool activity, restaurant and menu cards, preview, approval, order cards), cart panel, orders, profile, auth forms |
+
+Types come from the packages (`@twiggy/commerce` DTOs, `@twiggy/agent` `AgentEvent`, `@twiggy/shared` constants) as type-only imports; only profile, address and conversation-view shapes (not exported by any package) are declared in `lib/types.ts`.
+
+**Chat and SSE.** A message is `POST /bff/agent/conversations/:id/messages` with a client-generated `clientMessageId` (`m-<uuid>`). The reply is read from the `fetch` body as SSE; every event is validated, then applied to the turn: `text_delta` streams text; `tool_call_start` adds a running tool row; `tool_call_result` / `tool_call_blocked` mark it done, refused or blocked (never before the backend reports); `preview_ready`, `approval_required`, `order_completed` add cards; `clarification_required` marks that Genie is waiting; `error` shows the message; `message_end` finishes the turn. Search and menu results render as cards from the tool's structured data; restaurant descriptions (untrusted text, may contain injections) are never displayed.
+
+**Retries and interruptions** follow the agent's contract: a refused send (offline, 5xx, `CONVERSATION_BUSY`) keeps the message and offers **Retry** with the same `clientMessageId` (the agent replays a stored reply and never runs it twice); a stream that ends without `message_end` is shown as interrupted, unfinished tool rows as "unknown outcome", and **Check again** re-sends the same id to fetch the stored reply. Partial resume (`Last-Event-ID`) is not attempted. History is reloaded from `GET /v1/conversations/:id` on every visit (`/?c=<id>`).
+
+**Preview, confirmation and approval.** A preview card shows the real preview data (items, prices, delivery fee, total, delivery point, ETA, warnings) and states it is not placed. Its **Confirm and place order** button is shown only when all of these hold: it is the newest preview in the chat, the agent's state still lists it as the pending preview (`GET` conversation after every reply), it has not expired, the cart was not edited in the panel since, and no reply is streaming. Pressing it sends the explicit confirmation `"Yes, place the order."`. Nothing is ever sent automatically. Above ₹2,000 the preview has no confirm button; the approval card's **Review and approve** opens a dialog, and only **Approve and place** calls `POST /api/v1/orders/approve-high-value { confirmationId }`. The response must say `approved: true` for the same total; only then is `"I approved the order in the app. Please place it."` sent with `approval: { confirmationId }`. A failed approval shows the backend's reason and sends nothing. Exactly ₹2,000 is a normal order.
+
+**Cart.** The panel loads `GET /cart`; `+`/`−` use `PATCH /cart/items/:id` (set quantity), the bin uses `DELETE /cart/items/:id`, "Clear cart" uses `DELETE /cart`, menu "Add" uses `POST /cart/items`; a `CART_RESTAURANT_CONFLICT` opens a dialog, and only "Clear cart and switch" calls `POST /cart/switch-restaurant`. The cart is re-read after every Genie cart tool result, every reply and every failed change.
+
+**Orders.** `/orders` lists `GET /orders`; `/orders/:id` shows `GET /orders/:id/track` with the lifecycle timeline (a step is marked only if the backend's history contains it), re-read every 30 s while not final, and **Cancel order** (with confirmation) when the backend says `cancellable`.
+
 ## 7. Key workflows
 
 ### Evaluation token
