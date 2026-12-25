@@ -5,11 +5,16 @@ packages:
 # Dependencies explicitly allowed to run install scripts (pnpm blocks all others).
 # esbuild (used by tsx) verifies its native binary in postinstall.
 allowBuilds:
+  "@prisma/engines": true
   esbuild: true
+  prisma: true
 
 # Single source of truth for shared dependency versions.
 # Workspace manifests reference these with "catalog:".
 catalog:
+  "@prisma/adapter-pg": 7.10.1
+  "@prisma/client": 7.10.1
+  prisma: 7.10.1
   "@biomejs/biome": 2.6.12
   "@types/node": 24.19.5
   "@types/react": 19.3.4

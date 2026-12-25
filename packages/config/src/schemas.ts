@@ -108,6 +108,13 @@ export const agentEnvSchema = z
     when: (payload) => typeof payload.value === 'object' && payload.value !== null,
   });
 
+/** Environment needed by packages/database (client, seed, verification). */
+export const databaseEnvSchema = z.object({
+  NODE_ENV: runtimeShape.NODE_ENV,
+  LOG_LEVEL: runtimeShape.LOG_LEVEL,
+  ...databaseShape,
+});
+
 export const webEnvSchema = z.object({
   NODE_ENV: runtimeShape.NODE_ENV,
   APP_URL: urlShape.APP_URL,
@@ -115,6 +122,7 @@ export const webEnvSchema = z.object({
   AGENT_URL: urlShape.AGENT_URL,
 });
 
+export type DatabaseEnv = z.infer<typeof databaseEnvSchema>;
 export type ApiEnv = z.infer<typeof apiEnvSchema>;
 export type McpServerEnv = z.infer<typeof mcpServerEnvSchema>;
 export type AgentEnv = z.infer<typeof agentEnvSchema>;

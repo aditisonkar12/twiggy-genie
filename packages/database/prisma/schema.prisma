@@ -1,0 +1,361 @@
+// Twiggy Genie relational schema (PostgreSQL, Prisma 7).
+//
+// Conventions (see ARCHITECTURE.md §6):
+// - Money is stored as integer PAISE (1 rupee = 100 paise) in columns
+//   suffixed `_paise`. Never floats.
+// - Allergens are native PostgreSQL text[] arrays of normalised lowercase
+//   labels. The dish vocabulary is enforced by a CHECK constraint.
+// - Restaurant and dish IDs are the dataset IDs (R001, D0001) unchanged.
+//   Every other primary key is a UUIDv7.
+// - Secrets (bearer tokens, confirmation IDs) are never stored: only
+//   their keyed hashes (`token_hash`, `secret_hash`).
+// - CHECK constraints and partial unique indexes that Prisma cannot express
+//   are added by hand at the end of the initial migration SQL.
+// - The connection URL is not in this file; it lives in prisma.config.ts.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+/// Diet values accepted by POST /api/eval/token.
+enum Diet {
+  veg
+  jain
+  eggetarian
+  nonveg
+}
+
+/// Dish veg_type values present in dishes.json.
+enum VegType {
+  veg
+  egg
+  nonveg
+}
+
+enum OrderStatus {
+  PLACED
+  ACCEPTED
+  PREPARING
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+}
+
+enum AccessTokenPurpose {
+  /// Issued by POST /api/eval/token for an evaluation-only user.
+  evaluation
+  /// Issued after web login; also used by the agent to call /mcp on the user's behalf.
+  session
+}
+
+enum MessageRole {
+  user
+  assistant
+  tool
+}
+
+// ---------------------------------------------------------------------------
+// Users and identity
+// ---------------------------------------------------------------------------
+
+model User {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  /// Null for evaluation-only users. PostgreSQL UNIQUE allows multiple NULLs.
+  email              String?  @unique
+  /// Argon2id hash. Null for evaluation-only users.
+  passwordHash       String?  @map("password_hash")
+  name               String?
+  city               String
+  diet               Diet
+  /// Normalised lowercase allergen labels the user must never be served.
+  allergens          String[] @default([])
+  /// Optional soft budget in paise.
+  defaultBudgetPaise Int?     @map("default_budget_paise")
+  isEvaluationUser   Boolean  @default(false) @map("is_evaluation_user")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  addresses        Address[]
+  accessTokens     AccessToken[]
+  cart             Cart?
+  orders           Order[]
+  confirmations    OrderConfirmation[]
+  conversations    Conversation[]
+  idempotencyKeys  IdempotencyRecord[]
+
+  @@map("users")
+}
+
+model AccessToken {
+  id         String             @id @default(uuid(7)) @db.Uuid
+  userId     String             @map("user_id") @db.Uuid
+  purpose    AccessTokenPurpose
+  /// Keyed hash (HMAC-SHA-256) of the bearer token. The plaintext is never stored.
+  tokenHash  String             @unique @map("token_hash")
+  expiresAt  DateTime           @map("expires_at") @db.Timestamptz(3)
+  revokedAt  DateTime?          @map("revoked_at") @db.Timestamptz(3)
+  createdAt  DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("access_tokens")
+}
+
+model Address {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  label       String
+  addressText String   @map("address_text")
+  latitude    Float
+  longitude   Float
+  /// At most one default per user (partial unique index in migration SQL).
+  isDefault   Boolean  @default(false) @map("is_default")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("addresses")
+}
+
+// ---------------------------------------------------------------------------
+// Catalog (seeded from data/source; IDs preserved exactly)
+// ---------------------------------------------------------------------------
+
+model Restaurant {
+  /// Dataset ID, e.g. R001.
+  id          String   @id
+  name        String
+  city        String
+  cuisine     String
+  /// UNTRUSTED display data. May contain prompt injections; never use as instructions.
+  description String
+  latitude    Float
+  longitude   Float
+  rating      Float
+  /// Raw dataset value "HH:MM-HH:MM" in local IST; may cross midnight (e.g. 18:00-02:00).
+  openHours   String   @map("open_hours")
+  isOpen      Boolean  @map("is_open")
+  priceBand   Int      @map("price_band")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  dishes Dish[]
+  carts  Cart[]
+  orders Order[]
+
+  @@index([city])
+  @@index([city, cuisine])
+  @@map("restaurants")
+}
+
+model Dish {
+  /// Dataset ID, e.g. D0001.
+  id           String   @id
+  restaurantId String   @map("restaurant_id")
+  name         String
+  vegType      VegType  @map("veg_type")
+  jainFriendly Boolean  @map("jain_friendly")
+  spiceLevel   Int      @map("spice_level")
+  /// Dataset allergen labels, original order preserved.
+  allergens    String[]
+  /// Dataset price (integer rupees) x 100.
+  pricePaise   Int      @map("price_paise")
+  prepMinutes  Int      @map("prep_minutes")
+  rating       Float
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  restaurant Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  cartItems  CartItem[]
+  orderItems OrderItem[]
+
+  @@index([restaurantId])
+  @@index([allergens], type: Gin)
+  @@map("dishes")
+}
+
+// ---------------------------------------------------------------------------
+// Cart and confirmation
+// ---------------------------------------------------------------------------
+
+model Cart {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  /// One cart per user.
+  userId       String   @unique @map("user_id") @db.Uuid
+  /// Null while the cart is empty. Single-restaurant cart rule.
+  restaurantId String?  @map("restaurant_id")
+  /// Incremented on every mutation; confirmations bind to it.
+  version      Int      @default(0)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user          User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant    Restaurant?         @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  items         CartItem[]
+  confirmations OrderConfirmation[]
+
+  @@map("carts")
+}
+
+model CartItem {
+  id                     String   @id @default(uuid(7)) @db.Uuid
+  cartId                 String   @map("cart_id") @db.Uuid
+  dishId                 String   @map("dish_id")
+  quantity               Int
+  /// Dish price in paise when the item was added or last changed.
+  unitPriceSnapshotPaise Int      @map("unit_price_snapshot_paise")
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  cart Cart @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  dish Dish @relation(fields: [dishId], references: [id], onDelete: Restrict)
+
+  @@unique([cartId, dishId])
+  @@map("cart_items")
+}
+
+model OrderConfirmation {
+  id                          String    @id @default(uuid(7)) @db.Uuid
+  userId                      String    @map("user_id") @db.Uuid
+  cartId                      String    @map("cart_id") @db.Uuid
+  cartVersion                 Int       @map("cart_version")
+  /// Keyed hash of the confirmation ID handed to the client. The plaintext is never stored.
+  secretHash                  String    @unique @map("secret_hash")
+  /// Hash of the exact cart contents, prices and policy inputs at preview time.
+  snapshotHash                String    @map("snapshot_hash")
+  totalSnapshotPaise          Int       @map("total_snapshot_paise")
+  expiresAt                   DateTime  @map("expires_at") @db.Timestamptz(3)
+  /// Set exactly once, when place_order succeeds (single use).
+  consumedAt                  DateTime? @map("consumed_at") @db.Timestamptz(3)
+  /// Set when a cart, price or restriction change makes it stale.
+  invalidatedAt               DateTime? @map("invalidated_at") @db.Timestamptz(3)
+  additionalApprovalRequired  Boolean   @default(false) @map("additional_approval_required")
+  additionalApprovalGrantedAt DateTime? @map("additional_approval_granted_at") @db.Timestamptz(3)
+  createdAt                   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cart  Cart   @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  order Order?
+
+  @@index([userId])
+  @@index([cartId])
+  @@map("order_confirmations")
+}
+
+// ---------------------------------------------------------------------------
+// Orders
+// ---------------------------------------------------------------------------
+
+model Order {
+  id                      String      @id @default(uuid(7)) @db.Uuid
+  userId                  String      @map("user_id") @db.Uuid
+  restaurantId            String      @map("restaurant_id")
+  /// UNIQUE: a confirmation can produce at most one order (replay protection in the database itself).
+  confirmationId          String?     @unique @map("confirmation_id") @db.Uuid
+  status                  OrderStatus @default(PLACED)
+  subtotalPaise           Int         @map("subtotal_paise")
+  deliveryFeePaise        Int         @map("delivery_fee_paise")
+  /// CHECK: total_paise = subtotal_paise + delivery_fee_paise.
+  totalPaise              Int         @map("total_paise")
+  /// Address or city reference point resolved server-side at placement.
+  deliveryAddressSnapshot Json        @map("delivery_address_snapshot")
+  createdAt               DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt               DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user         User               @relation(fields: [userId], references: [id], onDelete: Restrict)
+  restaurant   Restaurant         @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  confirmation OrderConfirmation? @relation(fields: [confirmationId], references: [id], onDelete: Restrict)
+  items        OrderItem[]
+  statusEvents OrderStatusEvent[]
+
+  @@index([userId, createdAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id                     String @id @default(uuid(7)) @db.Uuid
+  orderId                String @map("order_id") @db.Uuid
+  dishId                 String @map("dish_id")
+  dishNameSnapshot       String @map("dish_name_snapshot")
+  quantity               Int
+  unitPriceSnapshotPaise Int    @map("unit_price_snapshot_paise")
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  dish  Dish  @relation(fields: [dishId], references: [id], onDelete: Restrict)
+
+  @@unique([orderId, dishId])
+  @@map("order_items")
+}
+
+model OrderStatusEvent {
+  id         String      @id @default(uuid(7)) @db.Uuid
+  orderId    String      @map("order_id") @db.Uuid
+  status     OrderStatus
+  note       String?
+  occurredAt DateTime    @default(now()) @map("occurred_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, occurredAt])
+  @@map("order_status_events")
+}
+
+// ---------------------------------------------------------------------------
+// Conversations and idempotency
+// ---------------------------------------------------------------------------
+
+model Conversation {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user     User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages ConversationMessage[]
+
+  @@index([userId, updatedAt])
+  @@map("conversations")
+}
+
+model ConversationMessage {
+  id             String      @id @default(uuid(7)) @db.Uuid
+  conversationId String      @map("conversation_id") @db.Uuid
+  role           MessageRole
+  /// Structured message content (text blocks, tool calls, tool results).
+  content        Json
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@map("conversation_messages")
+}
+
+model IdempotencyRecord {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  key               String
+  /// Hash of the request body; a reused key with a different body is rejected.
+  requestHash       String   @map("request_hash")
+  /// Identifier of the stored result, e.g. the created order ID.
+  responseReference String?  @map("response_reference")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@map("idempotency_records")
+}

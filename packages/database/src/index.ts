@@ -1,3 +1,40 @@
-// @twiggy/database is intentionally empty in Phase 1 (workspace foundation).
-// The Prisma schema, client and dataset seed are implemented in Phase 2.
-export {};
+// Public API of @twiggy/database.
+
+export {
+  type CreatePrismaClientOptions,
+  checkDatabaseConnection,
+  createPrismaClient,
+  DatabaseConnectionError,
+  type DatabaseConnectionInfo,
+  describeDatabaseError,
+  disconnectPrismaClient,
+  getClientSchema,
+  getPrismaClient,
+  qualifiedTable,
+} from './client.js';
+export {
+  assertDatasetValid,
+  COMPETITION_DATASET_EXPECTATIONS,
+  type DatasetReport,
+  DatasetValidationError,
+  loadDataset,
+  resolveDatasetDir,
+  type ValidatedDataset,
+  validateDataset,
+} from './dataset/dataset.js';
+export type { SourceDish, SourceIntent, SourceRestaurant } from './dataset/schemas.js';
+// Generated Prisma client: PrismaClient, the Prisma namespace and enums.
+export {
+  AccessTokenPurpose,
+  Diet,
+  MessageRole,
+  OrderStatus,
+  Prisma,
+  PrismaClient,
+  VegType,
+} from './generated/prisma/client.js';
+// Model types (User, Restaurant, Dish, Cart, Order, ...).
+export type * from './generated/prisma/models.js';
+export { type DatabaseInspection, inspectDatabase } from './inspect.js';
+export { type SeedResult, seedCatalog, toDishRow, toRestaurantRow, type UpsertCounts } from './seed/catalog.js';
+export { type CatalogVerification, verifyCatalog } from './seed/verify.js';
