@@ -12,17 +12,23 @@
 
 ## 2. Authentication and authorization
 
--   Hash passwords using a modern password-hashing algorithm (Argon2id
-    preferred).
--   Generate high-entropy random bearer tokens for evaluation users.
--   Store only token hashes; compare securely.
--   Enforce expiry/revocation and rate limits.
--   Use secure, HttpOnly, SameSite cookies for browser sessions.
--   Every cart, confirmation and order query must be scoped by
-    authenticated user ID.
--   Do not expose user IDs as a way to select another user's data.
--   Redact tokens, credentials, confirmation IDs and sensitive address
-    details from logs.
+Implemented in `apps/api` (Phase 5):
+
+| Concern | Implementation |
+|---|---|
+| Passwords | Argon2id (`@node-rs/argon2`), m = 19 MiB, t = 2, p = 1, salted, PHC string. Never stored or logged in plaintext. Login runs a dummy verification for unknown emails, so they take as long as a wrong password, and both return the same `INVALID_CREDENTIALS` |
+| Bearer tokens | `tgt_` + 32 bytes from `crypto.randomBytes` (256 bits). Only `HMAC-SHA-256(AUTH_SECRET, token)` is stored (`access_tokens.token_hash`, unique). The plaintext is returned once: at signup, login or eval-token creation |
+| One token system | `purpose = session` (login and signup, `SESSION_TTL_SECONDS`) and `purpose = evaluation` (`POST /api/eval/token`, `EVAL_TOKEN_TTL_SECONDS`) share one table and one check, so an evaluation token works for REST and, in Phase 6, MCP |
+| Authentication check | Strict `Bearer tgt_…` format → HMAC → unique lookup → timing-safe comparison → not revoked → not expired. Every failure returns the same 401 `UNAUTHORIZED` with `WWW-Authenticate: Bearer` |
+| Identity | `request.auth.userId`, set only by that hook, is the only identity source. No route accepts a user ID, and strict request schemas reject `userId` fields. Every protected route is registered inside one authenticated Fastify scope |
+| Revocation | Logout sets `revoked_at` on the presented token, takes effect immediately, and is idempotent |
+| Ownership | Every cart, confirmation, order and address query is scoped by the authenticated user. Another user's resource returns 404 or `CONFIRMATION_INVALID`, exactly like a missing one |
+| Abuse | Per-IP rate limits: eval token (default 300/min), signup and login (10/min), everything else (600/min). 64 KB body limit. JSON only (415 otherwise) |
+| Browser | CORS allowlist (`CORS_ORIGINS`, default `APP_URL`), no credentials mode. Security headers on every response, including `Cache-Control: no-store` |
+| Logs | Pino's default request serializer logs only method, URL and host: never headers or bodies. Unexpected errors log name, code and a **redacted** message (token, hash, `$argon2` and connection-string patterns removed). Clients get a generic `INTERNAL_ERROR` |
+| Response guard | An `onSend` hook blocks any response that would contain a `*Hash` field (a defense-in-depth backstop to the DTOs) |
+
+Web sessions currently use bearer tokens. Phase 8 will decide whether the Next.js server keeps them in an HttpOnly, Secure, SameSite cookie, so they are never exposed to browser JavaScript.
 
 ## 3. Dietary policy
 

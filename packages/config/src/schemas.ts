@@ -81,6 +81,24 @@ export const apiEnvSchema = z.object({
   ...authShape,
   ...commerceShape,
   API_PORT: port.default(4000),
+  /** Comma-separated browser origins allowed by CORS. Defaults to APP_URL. */
+  CORS_ORIGINS: z
+    .string()
+    .optional()
+    .transform((v) =>
+      v
+        ? v
+            .split(',')
+            .map((o) => o.trim())
+            .filter(Boolean)
+        : undefined,
+    )
+    .pipe(z.array(z.url()).optional()),
+  /** Trust X-Forwarded-For from a reverse proxy (set true behind a hosting proxy). */
+  TRUST_PROXY: z.stringbool().default(false),
+  RATE_LIMIT_GLOBAL_PER_MINUTE: z.coerce.number().int().positive().default(600),
+  RATE_LIMIT_AUTH_PER_MINUTE: z.coerce.number().int().positive().default(10),
+  RATE_LIMIT_EVAL_TOKEN_PER_MINUTE: z.coerce.number().int().positive().default(300),
 });
 
 export const mcpServerEnvSchema = z.object({

@@ -186,7 +186,7 @@ The 40 intents contain 13 distinct request texts. Intents 1–6 are unique. Inte
 | Prisma schema, migrations, seed | **Present (Phase 2)**: 14 tables migrated to Neon, catalog seeded and verified (§8) |
 | Guardrails: diet, allergen, hours, budget | **Present (Phase 3)**: pure policy library, 103 tests (§9). Not yet called by any service (Phase 4) |
 | Commerce services: cart, confirmation, atomic placement, lifecycle | **Present (Phase 4)**: `packages/commerce`, 83 tests (§10). Not yet exposed through REST or MCP (Phases 5-6) |
-| REST API incl. `POST /api/eval/token`, auth | Missing → Phase 5 |
+| REST API incl. `POST /api/eval/token`, auth | **Present (Phase 5)**: `apps/api`, 62 tests (§11) |
 | MCP server at `/mcp` with the eight tools and bearer auth | Missing → Phase 6 |
 | Agent (provider abstraction, Anthropic default) | Missing → Phase 7 |
 | Genie web UI | Missing → Phase 8 |
@@ -357,3 +357,56 @@ No MCP tools, endpoints, database schema or migrations were changed.
 - **The simulator's system operations are not user-scoped.** They must be kept off public interfaces.
 - **Discovery ETA uses the fastest matching dish; order ETA uses the slowest item.** Neither is live data.
 - **Order-history snapshot.** `deliveryAddressSnapshot` keeps the delivery point used at placement; the ETA in order history is recalculated from that snapshot.
+
+## 11. Phase 5: REST API, authentication and evaluation token (2026-12-25)
+
+`apps/api` exposes the evaluation-token contract, signup, login and logout, profile and addresses, and REST adapters over the Phase 4 commerce service. The full reference is in `docs/API_CONTRACT.md` (rewritten to match the implementation). The design is in `ARCHITECTURE.md` §6.7 and the security controls in `docs/SECURITY.md` §2.
+
+**Key decisions:**
+- **Evaluation token.** `POST /api/eval/token` returns **200 with exactly `{"token"}`** and creates a fresh evaluation user and cart on every call. Unknown extra fields are ignored rather than rejected, so the competition contract cannot fail on harmless additions. `allergens` and `budget` are optional.
+- **Tokens and passwords.** Login sessions and evaluation tokens share `access_tokens`: an opaque 256-bit `tgt_…` token, stored only as an HMAC-SHA-256 hash. Passwords use Argon2id (m = 19 MiB, t = 2, p = 1).
+- **Addresses.** `Address` has no city column and requires coordinates. The API therefore **requires real coordinates** and validates that they lie within 40 km of the user's city reference point. It never fabricates them; users without an address use the commerce city-reference fallback. No schema change was made.
+- **Not implemented:** `GET /api/v1/dishes/:dishId`. It has no commerce service behind it and the menu carries every dish field.
+- **Commerce changes:** none. The routes are thin adapters, and the simulator is not routed.
+
+**Changes outside `apps/api`:**
+- **`@twiggy/shared`:** request schemas (`api.ts`).
+- **`@twiggy/config`:** `CORS_ORIGINS`, `TRUST_PROXY` and `RATE_LIMIT_*` variables, with tests. They are also documented in `.env.example`.
+- **`@twiggy/database`:** `test-support.ts`, described next.
+
+**A test-infrastructure bug found and fixed in this phase.** With a third database-backed suite added, Turbo runs the database, commerce and API test setups in parallel.
+- **The failure.** Each setup runs `prisma migrate deploy` into its own throwaway schema, and Prisma serializes migrations with a **database-wide advisory lock** that waits only 10 s. The API setup timed out (P1002), Turbo cancelled the other suites, and their teardowns never ran. This left 4 `twiggy_test_*` schemas behind.
+- **The fix.** One shared helper (`@twiggy/database` `test-support.ts`) now migrates with retry and backoff on advisory-lock timeouts, drops a suite's schemas if its own setup fails, and sweeps `twiggy_test_*` schemas older than 2 hours on every run. All three global setups use it.
+- **Cleanup.** The 4 leftover schemas, all from those interrupted runs, were inspected and dropped.
+- **The application data was never touched.** Every drop is restricted to the `twiggy_test_<time>_…` naming pattern.
+
+**Tests:** 62 in `apps/api`, all passing.
+
+| File | Tests | What they cover |
+|---|---|---|
+| `app.test.ts` | 4 | `/health` unchanged, 404 envelope, 401 without a token, security headers, client request IDs ignored |
+| `eval-token.test.ts` | 21 | Exact `{token}` shape. The token authenticates as the new user with that profile. All 4 diets and all 7 allergens. Normalization. Extra fields ignored. Invalid diet, allergen and city. Invalid budgets (0, negative, 3 decimals, string, too large, 1e400 → Infinity). Malformed body. Fresh user and token per call. HMAC-only storage. Lifetime enforced |
+| `auth.test.ts` | 11 | Signup (201, Argon2id PHC string, cart, no ID in profile). Duplicate email, case-insensitive. 14 invalid or privileged inputs. Login with an HMAC-stored token. Identical 401 for wrong password and unknown email. Malformed and unknown bearer headers. Session expiry. Idempotent logout. Revoked token. Profile isolation |
+| `account.test.ts` | 9 | Profile update for every field. 11 invalid or internal-field updates rejected with the profile unchanged. A diet change flags (does not delete) cart lines and blocks preview. Address create, list, update and delete. Coordinates required and city-bounded. Six concurrent default switches leave exactly one default. Cross-user address access returns 404. An address change makes a preview stale (`ADDRESS_CHANGED`). A city change is refused while the default address is elsewhere |
+| `commerce-routes.test.ts` | 10 | 19 protected routes reject requests without a token. Search filters and 6 invalid queries. Details and menu. Cart lifecycle with 5 invalid quantities. Client prices and user IDs rejected. Diet, allergen, city and restaurant-conflict rules. Preview → high-value approval → placement → idempotent replay → consumed → tracking → cancellation. Invalid confirmations. Cross-user isolation. No simulator routes |
+| `security.test.ts` | 7 | Captured logs at trace level contain no token, password, password hash, token hash, confirmation ID, secret or `authorization` header. Body, query and header user IDs are ignored. A database failure returns a generic 500 with no SQL or connection details. CORS allowlist. Rate limits (eval token, login) with `Retry-After`. 413 and 415. Injected descriptions are inert |
+
+**Mutation check.** Five deliberate bugs, each caught by at least one failing test:
+- the token-expiry check removed;
+- the revocation check removed;
+- an extra field added to the eval-token response;
+- the address-ownership filter removed;
+- the commerce routes moved outside the authenticated scope.
+
+**Other verification:**
+- **Production smoke test.** The compiled server (`node dist/server.js`) was run with the real `.env`. `/health`, an unauthenticated 401 and a validation error all behaved correctly. Only read-only requests were made.
+- **Workspace** (clean build, forced, parallel): **318 tests pass.** API 62, commerce 83, guardrails 103, database 36, config 20, shared 10, and mcp-server and agent 2 each. No advisory-lock errors, and no test schemas left behind. Typecheck 15/15, build 10/10, lint clean.
+
+**Integrity:**
+- Dataset hashes are unchanged.
+- The Neon `public` schema has 120 restaurants and 3,000 dishes (0 mismatches), and **0 users, 0 access tokens, 0 carts, 0 orders**: no test wrote to it.
+
+**Known limitations:**
+- **Web sessions.** They use bearer tokens for now. Whether the Next.js server should hold them in an HttpOnly cookie is decided in Phase 8.
+- **Rate limits are in-memory and per process.** A multi-instance deployment needs a shared store (Phase 10).
+- **High-value approval.** `approve-high-value` is an explicit API call, but it cannot prove that a human (rather than an agent) made it. Phases 6 and 8 decide how MCP and the UI present it (G4).

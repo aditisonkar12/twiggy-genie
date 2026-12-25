@@ -60,3 +60,12 @@ export {
   type UpsertCounts,
 } from './seed/catalog.js';
 export { type CatalogVerification, verifyCatalog } from './seed/verify.js';
+// Throwaway-schema helpers for database-backed test suites.
+export {
+  dropTestSchemas,
+  migrateTestSchema,
+  newTestSchemaName,
+  sweepStaleTestSchemas,
+  TEST_SCHEMA_PREFIX,
+  withSchema,
+} from './test-support.js';

@@ -120,6 +120,31 @@ describe('parseEnv', () => {
     );
   });
 
+  it('parses API hardening settings (CORS list, proxy trust, rate limits)', () => {
+    const base = { DATABASE_URL: VALID_DB, AUTH_SECRET: VALID_SECRET };
+    const defaults = parseEnv('api', apiEnvSchema, base);
+    expect(defaults.CORS_ORIGINS).toBeUndefined();
+    expect(defaults).toMatchObject({
+      TRUST_PROXY: false,
+      RATE_LIMIT_GLOBAL_PER_MINUTE: 600,
+      RATE_LIMIT_AUTH_PER_MINUTE: 10,
+      RATE_LIMIT_EVAL_TOKEN_PER_MINUTE: 300,
+    });
+    const set = parseEnv('api', apiEnvSchema, {
+      ...base,
+      CORS_ORIGINS: 'http://localhost:3000, https://genie.example.com',
+      TRUST_PROXY: 'true',
+    });
+    expect(set.CORS_ORIGINS).toEqual(['http://localhost:3000', 'https://genie.example.com']);
+    expect(set.TRUST_PROXY).toBe(true);
+    expect(() => parseEnv('api', apiEnvSchema, { ...base, CORS_ORIGINS: 'not a url' })).toThrow(
+      /CORS_ORIGINS/,
+    );
+    expect(() =>
+      parseEnv('api', apiEnvSchema, { ...base, RATE_LIMIT_AUTH_PER_MINUTE: '0' }),
+    ).toThrow(/RATE_LIMIT_AUTH_PER_MINUTE/);
+  });
+
   it('lets the web app start with defaults only', () => {
     expect(parseEnv('web', webEnvSchema, {}).API_URL).toBe('http://localhost:4000');
   });
