@@ -74,13 +74,8 @@ export const llmShape = {
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
 };
 
-export const apiEnvSchema = z.object({
-  ...runtimeShape,
-  ...urlShape,
-  ...databaseShape,
-  ...authShape,
-  ...commerceShape,
-  API_PORT: port.default(4000),
+/** Shared by the REST API and the agent (both are called from the browser). */
+export const httpShape = {
   /** Comma-separated browser origins allowed by CORS. Defaults to APP_URL. */
   CORS_ORIGINS: z
     .string()
@@ -96,6 +91,36 @@ export const apiEnvSchema = z.object({
     .pipe(z.array(z.url()).optional()),
   /** Trust X-Forwarded-For from a reverse proxy (set true behind a hosting proxy). */
   TRUST_PROXY: z.stringbool().default(false),
+};
+
+/*
+ * Model controls. Current Claude models reject sampling parameters
+ * (temperature/top_p/top_k), so there is deliberately no LLM_TEMPERATURE:
+ * LLM_EFFORT and LLM_MAX_TOKENS are the controls.
+ */
+export const agentShape = {
+  LLM_MAX_TOKENS: z.coerce.number().int().min(1024).max(128_000).default(16_000),
+  LLM_EFFORT: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('medium'),
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(600_000).default(120_000),
+  /** Retries of the model call itself (never of tool calls). */
+  LLM_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
+  LLM_REFUSAL_FALLBACK: z.stringbool().default(true),
+  /** Maximum model steps (tool rounds) per user message. */
+  AGENT_MAX_TOOL_STEPS: z.coerce.number().int().min(1).max(20).default(8),
+  /** User turns of history sent to the model. */
+  AGENT_HISTORY_TURNS: z.coerce.number().int().min(2).max(100).default(20),
+  MCP_TOOL_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(30_000),
+  RATE_LIMIT_AGENT_PER_MINUTE: z.coerce.number().int().positive().default(60),
+};
+
+export const apiEnvSchema = z.object({
+  ...runtimeShape,
+  ...urlShape,
+  ...databaseShape,
+  ...authShape,
+  ...commerceShape,
+  API_PORT: port.default(4000),
+  ...httpShape,
   RATE_LIMIT_GLOBAL_PER_MINUTE: z.coerce.number().int().positive().default(600),
   RATE_LIMIT_AUTH_PER_MINUTE: z.coerce.number().int().positive().default(10),
   RATE_LIMIT_EVAL_TOKEN_PER_MINUTE: z.coerce.number().int().positive().default(300),
@@ -117,6 +142,8 @@ export const agentEnvSchema = z
     ...databaseShape,
     ...authShape,
     ...llmShape,
+    ...httpShape,
+    ...agentShape,
     AGENT_PORT: port.default(4100),
   })
   .refine((env) => env.LLM_PROVIDER !== 'anthropic' || Boolean(env.ANTHROPIC_API_KEY), {

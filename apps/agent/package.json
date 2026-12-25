@@ -12,11 +12,21 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "catalog:",
+    "@fastify/cors": "catalog:",
+    "@fastify/rate-limit": "catalog:",
+    "@modelcontextprotocol/sdk": "catalog:",
+    "@twiggy/auth": "workspace:*",
     "@twiggy/config": "workspace:*",
+    "@twiggy/database": "workspace:*",
+    "@twiggy/guardrails": "workspace:*",
     "@twiggy/shared": "workspace:*",
-    "fastify": "catalog:"
+    "fastify": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
+    "@twiggy/commerce": "workspace:*",
+    "@twiggy/mcp-server": "workspace:*",
     "@types/node": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:",

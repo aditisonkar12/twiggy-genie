@@ -350,6 +350,73 @@ A Fastify 5 application built by `buildApp(options)`. Its dependencies (Prisma c
 - The simulator is not exposed.
 - High-value approval is recorded only through the REST approval endpoint, not through MCP (`docs/MCP_TOOLS.md` §4).
 
+### 6.9 Genie agent (`apps/agent`, Phase 7)
+
+The agent turns a chat message into MCP tool calls and a streamed reply. It is a **client** of the MCP server and has no commerce logic of its own: it never touches carts, confirmations or orders in the database. Routes and events are in `docs/API_CONTRACT.md` §9.
+
+| Module | Responsibility |
+|---|---|
+| `app.ts` / `server.ts` | Fastify app: CORS, rate limit, error envelope, `/health`, the bearer hook (`@twiggy/auth`) that sets `request.genie = { userId, token }` |
+| `routes.ts` | Conversation routes, ownership checks, strict body validation, per-conversation busy lock, SSE response |
+| `agent.ts` | `runTurn`: the orchestrator (below) |
+| `policy.ts` | Deterministic safety gate run before every tool call; confirmation classifier; idempotency keys |
+| `prompt.ts` | Static system prompt; per-turn `<genie_state>` block; neutralises forged state tags in user text |
+| `conversation/` | Persisted shapes (Zod), `ConversationStore` (Prisma, owner-scoped), state derivation and history building |
+| `llm/` | `LlmProvider` interface, Anthropic provider, deterministic mock provider |
+| `mcp/client.ts` | Per-request MCP client with the user's token; schema validation of arguments; error parsing; retry rules |
+| `events.ts` | SSE event types and writer |
+
+**One turn** (`runTurn`):
+1. Load the conversation's messages. If the `clientMessageId` was already stored, **replay** the stored reply and stop (no model, no tools).
+2. Store the user message. Derive the state (pending preview, last order, restaurant conflict) from the stored tool results.
+3. Open an MCP client with the caller's token (fresh per message, closed at the end). It must advertise exactly the eight tools.
+4. Build the model context: the static system prompt, the eight tool schemas as advertised by MCP, the bounded history, and the current message with a `<genie_state>` block appended.
+5. Loop (at most `AGENT_MAX_TOOL_STEPS`): model step (text streamed as `text_delta`) → for each tool call: duplicate check → **policy gate** → argument validation → MCP call → events → store the step's calls and results together.
+6. Store the final text with status `completed` (or `failed` / `cancelled` with a code). Emit `clarification_required` if the reply ends with a question.
+
+**Model provider.**
+- `LlmProvider.step(request, onText)` is provider-independent; only `llm/anthropic.ts` imports the Anthropic SDK. Tests use `llm/mock.ts` (scripted, offline, free).
+- Anthropic: `@anthropic-ai/sdk` 1.18.0, `client.beta.messages.stream()` + `finalMessage()`, model `LLM_MODEL` (default `claude-opus-5-5`), adaptive thinking, `output_config.effort` = `LLM_EFFORT`, `max_tokens` = `LLM_MAX_TOKENS`, `eager_input_streaming` on tools (inputs are validated before use), and the server-side refusal fallback (`LLM_REFUSAL_FALLBACK`).
+- **No temperature.** Current Claude models reject sampling parameters, so `LLM_EFFORT` and `LLM_MAX_TOKENS` are the controls and there is deliberately no `LLM_TEMPERATURE`.
+- The SDK retries the model call itself on 408/409/429/5xx and connection errors (`LLM_MAX_RETRIES`), with a timeout of `LLM_TIMEOUT_MS`. Errors are mapped to stable codes (`LLM_AUTH`, `LLM_RATE_LIMITED`, `LLM_TIMEOUT`, `LLM_UNAVAILABLE`, `LLM_BAD_RESPONSE`, `LLM_ABORTED`).
+- A step that stops at `max_tokens` is never executed (its tool input may be cut off). A refusal ends the turn with a fixed polite reply.
+- The API key is read from the environment, passed only to the SDK, and never logged.
+
+**Thinking and history.**
+- Thinking blocks are replayed unchanged **only within the current turn's tool loop** (`providerReplay`), as the API requires. They are **never stored**.
+- Earlier turns are rebuilt from stored visible text, tool calls and tool results. The system prompt and tool list are byte-identical on every call; per-turn facts go in the `<genie_state>` block of the newest user message.
+- History is bounded: the last `AGENT_HISTORY_TURNS` user turns (cut at user-message boundaries so calls and results stay paired); tool outputs older than the last 2 turns are shortened to their trusted summary line. Calls without a stored result (crashed turn) are dropped. The database keeps everything.
+
+**MCP client.**
+- Arguments are validated against the tool's advertised JSON Schema (the SDK's Ajv validator) before any call; failures return `INVALID_ARGUMENTS` to the model without calling MCP. Unknown tools return `UNKNOWN_TOOL`.
+- `isError` results stay errors, and the backend code is parsed from the `<untrusted-data source="error">` block.
+- Timeout per call: `MCP_TOOL_TIMEOUT_MS`. Read-only tools are retried once on a transport failure. **State-changing tools (`add_to_cart`, `preview_order`, `place_order`, `cancel_order`) are never retried**; the model is told the outcome is unknown and to check with `view_cart` or `track_order`.
+- `place_order` always carries the idempotency key `genie-<sha256(confirmationId)[0..40]>`, set by the policy (a model-supplied key is replaced), so even a duplicate placement returns the same order.
+
+**Safety policy** (`policy.ts`, deterministic, runs before MCP; the backend still enforces everything independently):
+
+| Tool | Allowed only when |
+|---|---|
+| `place_order` | a preview is pending, not stale (no successful cart change since; no change-related placement error), not expired; the `confirmation_id` is that preview's; the preview was shown in an **earlier** message than the current one; and either the current message is an explicit confirmation (≤ ₹2,000) or, above ₹2,000, the web app reported the approval for **this** confirmation |
+| `cancel_order` | the user's message asks to cancel |
+| `add_to_cart` with `replace_cart` | the user asked to switch/clear, or explicitly said yes right after a `CART_RESTAURANT_CONFLICT` |
+| any state-changing call | it was not already executed with identical arguments in this reply |
+
+The confirmation classifier only accepts short, unambiguous phrases ("yes", "yes, place the order", "confirm", "go ahead", …) as **explicit**. Anything with a question mark, a hedge or a modification is **ambiguous**; "no"/"wait"/"not yet" is a **decline**; anything else is **none**. Only explicit counts.
+
+**High-value orders (> ₹2,000).** The preview emits `approval_required` with the REST call the web app must make. The agent never calls the approval endpoint and treats no chat message as approval. After the user approves in the app, the app sends the next message with `approval: { confirmationId }`; the policy then allows `place_order`, and the backend checks that the approval was really recorded (a forged hint fails with `HIGH_VALUE_APPROVAL_REQUIRED`). Exactly ₹2,000 is a normal order. The budget is a separate soft warning.
+
+**Persistence** (`Conversation`, `ConversationMessage`; no migration). One row per record, `role` = `user` / `assistant` / `tool`, `content` JSON validated by Zod on read:
+- `user`: `{ text, clientMessageId, approval? }`
+- `assistant`: `{ turnId, text, toolCalls[], status?, errorCode? }`
+- `tool`: `{ turnId, results[{ toolCallId, name, ok, blocked?, code?, text, facts? }] }` — `text` is exactly what the model saw.
+
+A step's assistant record and its tool results are written with one multi-row INSERT, so they are stored together or not at all. Rows get explicit increasing timestamps. There is no in-memory state between requests: a new agent process continues any conversation (tested).
+
+**Concurrency and cancellation.** One reply at a time per conversation (in-process lock; `409`). A client disconnect aborts the model call; a state-changing MCP call already in flight is not aborted.
+
+**Known limitations.** The busy lock and rate limit are per process (one agent instance assumed). Duplicate detection relies on `clientMessageId` (no database unique constraint, to avoid a migration). Clarification detection is a heuristic (the reply ends with `?`). The confirmation classifier is English-only.
+
 ## 7. Key workflows
 
 ### Evaluation token

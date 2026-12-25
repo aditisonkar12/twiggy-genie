@@ -114,6 +114,39 @@ describe('parseEnv', () => {
     expect(env.LLM_MODEL).toBe('claude-opus-5-5');
   });
 
+  it('parses agent model and loop settings with safe defaults and bounds', () => {
+    const base = {
+      DATABASE_URL: VALID_DB,
+      AUTH_SECRET: VALID_SECRET,
+      ANTHROPIC_API_KEY: 'test-key',
+    };
+    const env = parseEnv('agent', agentEnvSchema, base);
+    expect(env.LLM_MAX_TOKENS).toBe(16_000);
+    expect(env.LLM_EFFORT).toBe('medium');
+    expect(env.LLM_REFUSAL_FALLBACK).toBe(true);
+    expect(env.AGENT_MAX_TOOL_STEPS).toBe(8);
+    expect(env.MCP_TOOL_TIMEOUT_MS).toBe(30_000);
+    expect(env.CORS_ORIGINS).toBeUndefined();
+    const custom = parseEnv('agent', agentEnvSchema, {
+      ...base,
+      LLM_EFFORT: 'high',
+      LLM_REFUSAL_FALLBACK: 'false',
+      CORS_ORIGINS: 'http://localhost:3000',
+    });
+    expect(custom.LLM_EFFORT).toBe('high');
+    expect(custom.LLM_REFUSAL_FALLBACK).toBe(false);
+    expect(custom.CORS_ORIGINS).toEqual(['http://localhost:3000']);
+    expect(() => parseEnv('agent', agentEnvSchema, { ...base, LLM_EFFORT: 'extreme' })).toThrow(
+      /LLM_EFFORT/,
+    );
+    expect(() => parseEnv('agent', agentEnvSchema, { ...base, AGENT_MAX_TOOL_STEPS: '0' })).toThrow(
+      /AGENT_MAX_TOOL_STEPS/,
+    );
+    expect(() => parseEnv('agent', agentEnvSchema, { ...base, LLM_MAX_TOKENS: '10' })).toThrow(
+      /LLM_MAX_TOKENS/,
+    );
+  });
+
   it('reports the missing provider key together with other missing variables', () => {
     expect(() => parseEnv('agent', agentEnvSchema, {})).toThrow(
       /DATABASE_URL: is required[\s\S]*AUTH_SECRET: is required[\s\S]*ANTHROPIC_API_KEY: is required when LLM_PROVIDER=anthropic/,

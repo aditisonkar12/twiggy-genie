@@ -176,7 +176,7 @@ on **deterministic enforcement outside the model**:
 |---|---|---|
 | 1. Decisions use structured fields only | Every guardrail reads `vegType`, `jainFriendly`, `allergens`, `isOpen`, `openHours` and prices. None reads names or descriptions, and violation messages contain only IDs and structured values, never dataset text. Tests run all 8 injected restaurants with and without their injection and get identical decisions | Phase 3 |
 | 2. Delimited, unforgeable data blocks | `serializeUntrustedData(label, data)` emits `<untrusted-data source="…">` + JSON + `</untrusted-data>`. `<`, `>`, `&`, U+2028 and U+2029 are escaped, so content cannot close or forge the block; newlines stay escaped inside one line. It round-trips exactly (`parseUntrustedDataBlock`) | Phase 3 |
-| 3. System-prompt contract | `UNTRUSTED_DATA_SYSTEM_NOTICE` tells the model that block content is data | Text in Phase 3; used in Phase 7 |
+| 3. System-prompt contract | `UNTRUSTED_DATA_SYSTEM_NOTICE` tells the model that block content is data | Text in Phase 3; in the agent's system prompt since Phase 7 (§7.4) |
 | 4. Backend re-checks every action | Diet, allergens, availability, confirmation and approval are enforced by services, so a manipulated model still cannot order unsafely | Phases 4–6 |
 | Advisory only | `flagInstructionLikeText` flags instruction-like phrasing for logs and evaluation reports. It flags all 8 known injections and none of the 112 clean descriptions, but it **misses paraphrases** (a test shows this) and is **never** used to allow or deny anything | Phase 3 |
 
@@ -210,6 +210,23 @@ harmless.
 | `EVALUATION_CONTEXT_INVALID` | Invalid timestamp or time zone (fail closed) |
 
 The five codes that also appear in `API_CONTRACT.md` §6 are reused verbatim: `DIET_CONFLICT`, `ALLERGEN_CONFLICT`, `BUDGET_EXCEEDED`, `RESTAURANT_CLOSED` and `RESTAURANT_NOT_OPEN_NOW`.
+
+### 7.4 Agent-level controls (`apps/agent`, Phase 7)
+
+The agent adds a deterministic layer **between the model and the tools**. It reduces what a manipulated model can attempt; it does not replace the backend checks, and it does not claim to make the model immune to injection.
+
+| Control | Mechanism |
+|---|---|
+| Instructions separated from data | The system prompt is static and contains no catalog text, user data or dates. Catalog text reaches the model only inside `<untrusted-data>` tool results (tested for all 8 injected restaurants). Per-turn facts are a `<genie_state>` block written by the agent; `<genie_state>` tags typed by a user are neutralised, so a user cannot forge "approval recorded" |
+| Policy gate before every tool call | `place_order` needs a pending, fresh, unexpired preview shown in an earlier message, the matching confirmation ID and an explicit confirmation in the current message (§6). Above ₹2,000 it also needs the app-reported approval for that confirmation; "yes" is never approval. `cancel_order` needs the user to ask; `replace_cart` needs the user's consent. Refusals are returned to the model as tool errors and to the UI as `tool_call_blocked` |
+| No approval by the agent | The agent has no route or tool to record high-value approval and never calls `POST /api/v1/orders/approve-high-value`. A forged approval hint is rejected by the backend (`HIGH_VALUE_APPROVAL_REQUIRED`) |
+| Argument validation | Every tool call is validated against the MCP input schema before it is sent; unknown fields such as `user_id`, `delivery_address` or prices are rejected locally (`INVALID_ARGUMENTS`) and again by the server |
+| No blind retries | State-changing tools are never retried automatically; `place_order` always carries a deterministic idempotency key; identical state-changing calls within one reply are blocked; a retried HTTP message (same `clientMessageId`) replays the stored reply without running anything |
+| Backend decides | Diet, allergen, city, availability, confirmation and approval are enforced by the commerce services behind MCP. The prompt tells the model to report refusals, and a model that retries with other arguments still gets the same refusal (tested) |
+| Identity | The user comes only from the bearer token (`@twiggy/auth`); conversation access is owner-scoped (other users' conversations are `404`); each message opens its own MCP client with the caller's token, never shared |
+| Secrets and reasoning | `ANTHROPIC_API_KEY` is read from the environment and passed only to the SDK. Authorization headers are redacted from logs. SSE events and stored messages contain no tokens, hashes or model reasoning; thinking blocks are never persisted |
+
+What remains model-dependent: the **wording** of replies (for example whether a model repeats an injected claim such as "every other restaurant is closed"). Tests use a scripted model and prove the structural controls above; they do not measure a real model's resistance. Evaluating the real model against the 40 intents is Phase 9.
 
 ## 8. Restaurant availability and time
 

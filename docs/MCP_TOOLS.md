@@ -53,6 +53,7 @@ Get a token first, for example `curl -s -X POST <API>/api/eval/token -H 'content
 | Client | Configuration | Tested |
 |---|---|---|
 | **MCP Inspector** (CLI, 2.18.0) | `npx @modelcontextprotocol/inspector --cli http://localhost:4000/mcp --transport http --header "Authorization: Bearer <token>" --method tools/list` | **Yes**, against the compiled standalone server on a throwaway schema: `tools/list` (8 tools), `get_menu R001`, `add_to_cart` and an allergen refusal all worked. Without a token the Inspector receives the 401 and tries interactive OAuth (`auth_required`), as expected. Inspector 2.18.0 asks for Node ≥ 24.22.1 and warned on 24.5.0, but ran |
+| **Genie agent** (`apps/agent`, Phase 7) | Official SDK `Client` + Streamable HTTP to `MCP_URL`, one client per chat message with the user's own bearer token (`ARCHITECTURE.md` §6.9) | **Yes**, end to end in the agent's integration tests against the real MCP server |
 | **Cursor** | `~/.cursor/mcp.json`: `{"mcpServers":{"twiggy":{"url":"http://localhost:4000/mcp","headers":{"Authorization":"Bearer <token>"}}}}` | **No** (documented configuration only) |
 | **Claude Desktop** | Claude Desktop's built-in remote connectors expect OAuth, which this server does not implement. Use the `mcp-remote` stdio bridge in `claude_desktop_config.json`: `{"mcpServers":{"twiggy":{"command":"npx","args":["-y","mcp-remote","http://localhost:4000/mcp","--header","Authorization:${TWIGGY_AUTH}"],"env":{"TWIGGY_AUTH":"Bearer <token>"}}}}` | **No** (documented configuration only) |
 

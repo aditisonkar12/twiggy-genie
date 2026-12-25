@@ -150,9 +150,26 @@ npx @modelcontextprotocol/inspector --cli http://localhost:4000/mcp --transport 
 
 Cursor and Claude Desktop configuration, the confirmation flow and the high-value approval limitation are described in [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md). Only MCP Inspector has actually been tested.
 
+## Genie agent
+
+The chat backend (`apps/agent`, port `AGENT_PORT`, default 4100). It understands a request, calls the eight MCP tools as the signed-in user, and streams the reply as Server-Sent Events. It needs `ANTHROPIC_API_KEY` in `.env` (model `LLM_MODEL`, default `claude-opus-5-5`) and a running API (for `MCP_URL`). Tests never call the real model; they use a scripted mock provider.
+
+```bash
+pnpm --filter @twiggy/agent dev            # after the API is running
+
+TOKEN=$(curl -s -X POST http://localhost:4000/api/eval/token -H 'content-type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru"}' | node -pe 'JSON.parse(require("fs").readFileSync(0)).token')
+CID=$(curl -s -X POST http://localhost:4100/v1/conversations -H "authorization: Bearer $TOKEN" \
+  | node -pe 'JSON.parse(require("fs").readFileSync(0)).conversationId')
+curl -N -X POST http://localhost:4100/v1/conversations/$CID/messages -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"message":"Find me a veg dosa","clientMessageId":"msg-0001"}'
+```
+
+Orders are always previewed first and placed only after an explicit confirmation in a later message; orders above ₹2,000 also need approval in the web app. Routes and SSE events: [docs/API_CONTRACT.md](docs/API_CONTRACT.md) §9. Design: [ARCHITECTURE.md](ARCHITECTURE.md) §6.9.
+
 ## Project Status
 
-Phases 1–6 are complete: workspace, database and seed, guardrails, commerce services, the REST API with authentication and the evaluation-token endpoint, and the MCP server. The agent and web UI come in later phases (see [docs/AUDIT.md](docs/AUDIT.md) §5).
+Phases 1–7 are complete: workspace, database and seed, guardrails, commerce services, the REST API with authentication and the evaluation-token endpoint, the MCP server, and the Genie agent (conversational ordering over MCP with SSE streaming). The web UI comes in Phase 8 (see [docs/AUDIT.md](docs/AUDIT.md) §5).
 
 ## Competition
 

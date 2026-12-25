@@ -188,7 +188,7 @@ The 40 intents contain 13 distinct request texts. Intents 1–6 are unique. Inte
 | Commerce services: cart, confirmation, atomic placement, lifecycle | **Present (Phase 4)**: `packages/commerce`, 83 tests (§10). Not yet exposed through REST or MCP (Phases 5-6) |
 | REST API incl. `POST /api/eval/token`, auth | **Present (Phase 5)**: `apps/api`, 62 tests (§11) |
 | MCP server at `/mcp` with the eight tools and bearer auth | **Present (Phase 6)**: Streamable HTTP, stateless; 29 MCP tests + 4 API-mount tests; MCP Inspector tested (§12) |
-| Agent (provider abstraction, Anthropic default) | Missing → Phase 7 |
+| Agent (provider abstraction, Anthropic default) | **Present (Phase 7)**: `apps/agent`, conversational ordering over MCP with SSE; tested with a scripted mock model (§13). The real model has not been called |
 | Genie web UI | Missing → Phase 8 |
 | Evaluation runner (all 40 intents) and hidden-test-style suite | Missing → Phase 9 |
 | External MCP client compatibility | MCP Inspector CLI **tested** (Phase 6). Claude Desktop and Cursor: configuration documented, **not tested** |
@@ -472,3 +472,47 @@ No MCP tools, endpoints, database schema or migrations were changed.
 - An approval for orders above ₹2,000 cannot be recorded through MCP.
 - The per-IP rate limit is in memory.
 - Claude Desktop and Cursor are untested.
+
+## 13. Phase 7: Genie agent and conversational ordering (2026-12-25)
+
+`apps/agent` is the chat backend: authenticated conversation routes, an orchestrator that turns each message into MCP tool calls, a deterministic safety policy in front of every tool call, persisted conversations and an SSE stream. Design: `ARCHITECTURE.md` §6.9. Contract: `docs/API_CONTRACT.md` §9. Security: `docs/SECURITY.md` §7.4.
+
+**Scope kept:**
+- The MCP server, its eight tools and schemas, the REST API (including `POST /api/eval/token`), commerce, guardrails, auth and the database schema are **unchanged** (no diff). No migration: the existing `Conversation` / `ConversationMessage` models are enough.
+- The agent's only commerce interface is MCP over Streamable HTTP, with the user's own token. It does not import `@twiggy/commerce` (only its tests do, to stand in for the web app's approval call).
+- No frontend, no new REST commerce endpoint, no new MCP tool, no simulator exposure, no deployment, no voice.
+
+**Changes outside `apps/agent`:**
+- `packages/config`: agent settings (`LLM_MAX_TOKENS`, `LLM_EFFORT`, `LLM_TIMEOUT_MS`, `LLM_MAX_RETRIES`, `LLM_REFUSAL_FALLBACK`, `AGENT_MAX_TOOL_STEPS`, `AGENT_HISTORY_TURNS`, `MCP_TOOL_TIMEOUT_MS`, `RATE_LIMIT_AGENT_PER_MINUTE`), with bounds and one new test. `CORS_ORIGINS` and `TRUST_PROXY` moved into a shared `httpShape` used by the API and the agent (API behaviour unchanged).
+- `.env.example`: those settings, plus the previously undocumented `CORS_ORIGINS` and `TRUST_PROXY`.
+- `pnpm-workspace.yaml` catalog: `@anthropic-ai/sdk` 1.18.0.
+
+**Decisions:**
+- **No temperature setting.** The default model (`claude-opus-5-5`) rejects sampling parameters with a 400, so the configurable controls are effort and `max_tokens`. `LLM_TEMPERATURE` was deliberately not added.
+- **Thinking is never stored.** It is replayed only within the current turn's tool loop; later turns are rebuilt from visible text and the tool trace.
+- **Static system prompt + per-turn `<genie_state>` block** (pending preview, whether this message confirms it, whether the app reported approval, last order), derived from the stored tool results. User-typed `<genie_state>` tags are neutralised.
+- **Confirmation is decided in code, not by the model.** `place_order` is refused by the agent unless the preview was shown in an earlier message and the current message is an explicit confirmation; above ₹2,000 only the app-reported approval for that confirmation counts, and the backend verifies it.
+- **Retries replay, never re-execute.** A repeated `clientMessageId` returns the stored reply; state-changing tools are never retried; `place_order` gets a deterministic idempotency key.
+
+**Bugs found by testing and fixed:**
+1. **Off-by-one in the confirmation-turn check** (`policy.ts`): the stored turn count already includes the current message. Found in review before the first test run; covered by the "preview made in this same turn" test.
+2. **A restaurant switch could never be confirmed.** `deriveState` cleared the "conflict pending" flag on the very message that answers it. It now describes the previous turn. Found by the state unit test.
+3. **Message persistence failed under database latency** (`P2028`, "Unable to start a transaction in the given time"): the batch transaction waited for a pooled connection. `append` is now a single multi-row INSERT (still atomic), with the recency update separate and best-effort.
+4. **The provider received the live message array**, which the orchestrator then mutated. Each model step now gets a snapshot. Found by the reasoning-persistence test.
+5. **The MCP client typed error payloads as `never`** after narrowing (a typecheck error, fixed with an explicit type).
+
+**Tests** (agent: all with the scripted mock provider; no API key, no network calls to Anthropic, no cost):
+
+TEST_TABLE_PLACEHOLDER
+
+**What the tests do not show:** how a real Claude model words its replies, or how well it maps free-form language ("make it two", "that one") to tool calls. The scripted model makes the calls a well-behaved model would make; the tests prove everything around the model (policy, MCP, backend refusals, persistence, streaming, isolation). Running the real model over the 40 intents is Phase 9.
+
+RESULTS_PLACEHOLDER
+
+**Known limitations:**
+- The per-conversation busy lock and the rate limit are in memory (one agent instance).
+- Duplicate messages are detected by `clientMessageId` in application code, without a database unique constraint (that would need a migration).
+- `clarification_required` is a heuristic: the reply ends with a question mark.
+- The confirmation classifier is English-only and deliberately strict; anything else is answered with a clarifying question.
+- `Last-Event-ID` partial resume is not implemented; a retry with the same `clientMessageId` replays the whole stored reply.
+- The real Anthropic API has not been called in this phase (no key was used).
