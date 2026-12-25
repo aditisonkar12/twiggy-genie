@@ -305,6 +305,24 @@ A request that loses a race returns `CONFIRMATION_CONSUMED`, or the original ord
 
 Ownership failures deliberately look like "not found", so IDs cannot be probed.
 
+### 6.7 REST API (`apps/api`, Phase 5)
+
+A Fastify 5 application built by `buildApp(options)`. Its dependencies (Prisma client, commerce config, secret, TTLs, CORS origins, rate limits, clock, logger) are injected; `server.ts` takes them from the validated environment. The full route and schema reference is in `docs/API_CONTRACT.md`.
+
+| Module | Responsibility |
+|---|---|
+| `routes/public.ts` | `POST /api/eval/token` (fixed contract, exactly `{token}`), signup, login, logout |
+| `routes/account.ts` | profile (`/api/v1/users/me`) and addresses: ownership-scoped; default changes are row-locked |
+| `routes/commerce.ts` | thin adapters over `@twiggy/commerce`: parse input, take the user from `request.auth`, call the service, map error codes |
+| `auth.ts` | Argon2id passwords, HMAC-hashed opaque bearer tokens, the authentication check |
+| `errors.ts` | the one error envelope, code → HTTP status mapping, Zod error mapping, redacted logging |
+
+**Boundaries:**
+- **The API holds no commerce rules.** Everything about carts, previews, approval, placement and the lifecycle comes from the Phase 4 service.
+- **Profile and address handling live in the API**, because they are account management, not commerce.
+- **Request shapes are shared Zod schemas** in `@twiggy/shared` (`EvalTokenRequestSchema`, `SignupRequestSchema`, `ProfileUpdateSchema`, `AddressCreateSchema`, …). Allergen labels are validated by the Phase 3 `normalizeUserAllergens`.
+- **The lifecycle simulator is not routed.**
+
 ## 7. Key workflows
 
 ### Evaluation token

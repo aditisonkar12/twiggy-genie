@@ -98,9 +98,50 @@ pnpm db:verify            # compare every database row with data/source
 
 `pnpm test` runs the database integration tests against your `DATABASE_URL`. They run in **throwaway schemas** (`twiggy_test_*`) that are migrated, used and then dropped, so your application data is never touched. Without `DATABASE_URL` those tests are reported as skipped; set `REQUIRE_DB_TESTS=1` to make that an error instead.
 
+## REST API
+
+`apps/api` (Fastify) serves the competition evaluation-token endpoint, authentication, profile and addresses, and the commerce routes. The full reference, with every route, schema, error code and HTTP status, is in [docs/API_CONTRACT.md](docs/API_CONTRACT.md).
+
+```bash
+pnpm db:migrate:deploy && pnpm db:seed        # once
+pnpm --filter @twiggy/api dev                 # http://localhost:4000 (or: pnpm dev for everything)
+```
+
+Example requests (placeholders only; tokens are opaque `tgt_…` strings):
+
+```bash
+# Evaluation token: creates a fresh evaluation user, returns exactly {"token": "..."}
+curl -s -X POST http://localhost:4000/api/eval/token \
+  -H 'content-type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+
+# Signup / login
+curl -s -X POST http://localhost:4000/api/auth/signup -H 'content-type: application/json' \
+  -d '{"email":"person@example.com","password":"<a-long-password>","city":"Pune","diet":"jain","allergens":[]}'
+curl -s -X POST http://localhost:4000/api/auth/login -H 'content-type: application/json' \
+  -d '{"email":"person@example.com","password":"<a-long-password>"}'
+
+# Authenticated calls
+curl -s http://localhost:4000/api/v1/restaurants?cuisine=south%20indian -H 'authorization: Bearer <token>'
+curl -s -X POST http://localhost:4000/api/v1/cart/items -H 'authorization: Bearer <token>' \
+  -H 'content-type: application/json' -d '{"dishId":"D0001","quantity":2}'
+curl -s -X POST http://localhost:4000/api/v1/orders/preview -H 'authorization: Bearer <token>'
+curl -s -X POST http://localhost:4000/api/v1/orders -H 'authorization: Bearer <token>' \
+  -H 'content-type: application/json' -d '{"confirmationId":"<from preview>"}'
+```
+
+**Security summary:**
+- Passwords are hashed with Argon2id.
+- Bearer tokens are stored only as HMAC-SHA-256 hashes.
+- Identity comes only from the token.
+- Requests are rate-limited, CORS is restricted to an allowlist, bodies are limited to 64 KB, and only JSON is accepted.
+- See [docs/SECURITY.md](docs/SECURITY.md) §2.
+
+API tests (`pnpm --filter @twiggy/api test`) run against a throwaway, seeded database schema and never touch your data.
+
 ## Project Status
 
-Phases 1 (workspace foundation) and 2 (database, migrations, dataset seed) are complete. The services currently expose only `GET /health`. Commerce, MCP tools, agent and UI functionality come in later phases (see [docs/AUDIT.md](docs/AUDIT.md) §5).
+Phases 1–5 are complete: workspace, database and seed, guardrails, commerce services, and the REST API with authentication and the evaluation-token endpoint. The MCP server, agent and web UI come in later phases (see [docs/AUDIT.md](docs/AUDIT.md) §5).
 
 ## Competition
 
