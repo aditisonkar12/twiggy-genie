@@ -8,11 +8,19 @@ export function printDatasetReport(report: DatasetReport): void {
   console.log(`Dishes:                 ${s.dishes}`);
   console.log(`Intents:                ${s.intents}`);
   console.log(`Restaurants per city:   ${JSON.stringify(s.restaurantsByCity)}`);
-  console.log(`Dishes per restaurant:  ${JSON.stringify(s.dishesPerRestaurant)} (count -> restaurants)`);
-  console.log(`Duplicate IDs:          restaurants ${list(s.duplicateRestaurantIds)}; dishes ${list(s.duplicateDishIds)}`);
+  console.log(
+    `Dishes per restaurant:  ${JSON.stringify(s.dishesPerRestaurant)} (count -> restaurants)`,
+  );
+  console.log(
+    `Duplicate IDs:          restaurants ${list(s.duplicateRestaurantIds)}; dishes ${list(s.duplicateDishIds)}`,
+  );
   console.log(`Orphan dishes:          ${list(s.orphanDishIds)}`);
-  console.log(`Closed restaurants:     ${s.closedRestaurantIds.length} (${list(s.closedRestaurantIds)})`);
-  console.log(`Overnight hours:        ${s.overnightRestaurantIds.length} (${list(s.overnightRestaurantIds)})`);
+  console.log(
+    `Closed restaurants:     ${s.closedRestaurantIds.length} (${list(s.closedRestaurantIds)})`,
+  );
+  console.log(
+    `Overnight hours:        ${s.overnightRestaurantIds.length} (${list(s.overnightRestaurantIds)})`,
+  );
   console.log(`Price bands:            ${JSON.stringify(s.priceBands)}`);
   console.log(`Spice levels:           ${JSON.stringify(s.spiceLevels)}`);
   console.log(`Allergen labels:        ${JSON.stringify(s.allergenCounts)}`);

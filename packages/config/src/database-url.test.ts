@@ -25,10 +25,12 @@ describe('database URL helpers', () => {
 
   it('prefers an explicit DIRECT_DATABASE_URL for migrations', () => {
     const explicit = 'postgresql://u:p@elsewhere:5432/app';
-    expect(resolveMigrationDatabaseUrl({ DATABASE_URL: POOLED, DIRECT_DATABASE_URL: explicit })).toBe(
-      explicit,
+    expect(
+      resolveMigrationDatabaseUrl({ DATABASE_URL: POOLED, DIRECT_DATABASE_URL: explicit }),
+    ).toBe(explicit);
+    expect(resolveMigrationDatabaseUrl({ DATABASE_URL: POOLED, DIRECT_DATABASE_URL: '' })).toBe(
+      DIRECT,
     );
-    expect(resolveMigrationDatabaseUrl({ DATABASE_URL: POOLED, DIRECT_DATABASE_URL: '' })).toBe(DIRECT);
     expect(resolveMigrationDatabaseUrl({})).toBeUndefined();
   });
 
@@ -44,6 +46,8 @@ describe('database URL helpers', () => {
     const redacted = redactDatabaseUrl(POOLED);
     expect(redacted).not.toContain('pw');
     expect(redacted).not.toContain('user');
-    expect(redacted).toBe('postgresql://***@ep-cool-name-123-pooler.ap-southeast-1.aws.neon.tech/neondb');
+    expect(redacted).toBe(
+      'postgresql://***@ep-cool-name-123-pooler.ap-southeast-1.aws.neon.tech/neondb',
+    );
   });
 });

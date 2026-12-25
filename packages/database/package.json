@@ -14,10 +14,11 @@
     "dist"
   ],
   "scripts": {
-    "build": "prisma generate && tsc -p tsconfig.build.json",
-    "dev": "prisma generate && tsc -p tsconfig.build.json --watch --preserveWatchOutput",
-    "typecheck": "prisma generate && tsc -p tsconfig.json",
-    "test": "prisma generate && vitest run",
+    "generate": "prisma generate",
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "db:format": "prisma format",

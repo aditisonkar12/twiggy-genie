@@ -30,7 +30,9 @@ export default async function setup(project: TestProject) {
     if (process.env.REQUIRE_DB_TESTS === '1') {
       throw new Error('REQUIRE_DB_TESTS=1 but DATABASE_URL is not set');
     }
-    console.warn('\n[database tests] DATABASE_URL is not set: database integration tests are SKIPPED.\n');
+    console.warn(
+      '\n[database tests] DATABASE_URL is not set: database integration tests are SKIPPED.\n',
+    );
     project.provide('testDatabaseUrl', null);
     project.provide('seedTestDatabaseUrl', null);
     return;
@@ -64,14 +66,19 @@ function withSchema(url: string, schema: string): string {
 }
 
 function migrate(migrationUrl: string, schema: string): void {
-  const result = spawnSync(join(packageDir, 'node_modules', '.bin', 'prisma'), ['migrate', 'deploy'], {
-    cwd: packageDir,
-    env: { ...process.env, DIRECT_DATABASE_URL: migrationUrl },
-    encoding: 'utf8',
-  });
+  const result = spawnSync(
+    join(packageDir, 'node_modules', '.bin', 'prisma'),
+    ['migrate', 'deploy'],
+    {
+      cwd: packageDir,
+      env: { ...process.env, DIRECT_DATABASE_URL: migrationUrl },
+      encoding: 'utf8',
+    },
+  );
   if (result.status !== 0) {
-    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.replace(/postgres(ql)?:\/\/\S+/g, (u) =>
-      redactDatabaseUrl(u),
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.replace(
+      /postgres(ql)?:\/\/\S+/g,
+      (u) => redactDatabaseUrl(u),
     );
     throw new Error(`prisma migrate deploy into test schema ${schema} failed:\n${output}`);
   }

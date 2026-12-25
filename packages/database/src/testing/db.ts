@@ -24,7 +24,13 @@ export async function createEvaluationUser(
   data: Partial<Prisma.UserCreateInput> = {},
 ) {
   return prisma.user.create({
-    data: { city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], isEvaluationUser: true, ...data },
+    data: {
+      city: 'Bengaluru',
+      diet: 'veg',
+      allergens: ['peanut'],
+      isEvaluationUser: true,
+      ...data,
+    },
   });
 }
 

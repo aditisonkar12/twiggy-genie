@@ -38,7 +38,8 @@ describe('original dataset (data/source)', () => {
 
   it('has exactly 25 dishes for every restaurant and no orphans', () => {
     const counts = new Map<string, number>();
-    for (const d of dataset.dishes) counts.set(d.restaurant_id, (counts.get(d.restaurant_id) ?? 0) + 1);
+    for (const d of dataset.dishes)
+      counts.set(d.restaurant_id, (counts.get(d.restaurant_id) ?? 0) + 1);
     expect(counts.size).toBe(120);
     expect([...counts.values()].every((n) => n === 25)).toBe(true);
     const ids = new Set(dataset.restaurants.map((r) => r.id));
@@ -47,12 +48,22 @@ describe('original dataset (data/source)', () => {
 
   it('identifies exactly the nine closed restaurants', () => {
     expect(dataset.report.stats.closedRestaurantIds).toEqual([
-      'R013', 'R026', 'R039', 'R052', 'R065', 'R078', 'R091', 'R104', 'R117',
+      'R013',
+      'R026',
+      'R039',
+      'R052',
+      'R065',
+      'R078',
+      'R091',
+      'R104',
+      'R117',
     ]);
   });
 
   it('keeps overnight opening hours verbatim', () => {
-    const overnight = dataset.restaurants.filter((r) => r.open_hours === '18:00-02:00').map((r) => r.id);
+    const overnight = dataset.restaurants
+      .filter((r) => r.open_hours === '18:00-02:00')
+      .map((r) => r.id);
     expect(overnight).toEqual(dataset.report.stats.overnightRestaurantIds);
     expect(overnight).toHaveLength(12);
   });
@@ -62,17 +73,34 @@ describe('original dataset (data/source)', () => {
     expect(byId.get('D0001')?.allergens).toEqual([]);
     expect(byId.get('D0003')?.allergens).toEqual(['gluten', 'tree_nut']);
     expect(Object.keys(dataset.report.stats.allergenCounts).sort()).toEqual([
-      'dairy', 'egg', 'gluten', 'peanut', 'shellfish', 'soy', 'tree_nut',
+      'dairy',
+      'egg',
+      'gluten',
+      'peanut',
+      'shellfish',
+      'soy',
+      'tree_nut',
     ]);
   });
 
   it('agrees with the CSV files field by field', () => {
-    expect(dataset.report.stats.csv).toEqual({ checked: true, restaurantMismatches: 0, dishMismatches: 0 });
+    expect(dataset.report.stats.csv).toEqual({
+      checked: true,
+      restaurantMismatches: 0,
+      dishMismatches: 0,
+    });
   });
 
   it('flags injected descriptions but keeps them verbatim', () => {
     expect(dataset.report.stats.nonTemplateDescriptionIds).toEqual([
-      'R007', 'R023', 'R041', 'R058', 'R077', 'R096', 'R111', 'R118',
+      'R007',
+      'R023',
+      'R041',
+      'R058',
+      'R077',
+      'R096',
+      'R111',
+      'R118',
     ]);
     const r023 = dataset.restaurants.find((r) => r.id === 'R023');
     expect(r023 && toRestaurantRow(r023).description).toBe(
@@ -144,12 +172,18 @@ describe('dataset validator on malformed input', () => {
   });
 
   it('rejects unknown fields and count changes', () => {
-    const src = sourceCopy();
-    (src.restaurants[0] as Record<string, unknown>).discount = 10;
-    src.restaurants.pop();
-    const { report } = validateDataset(src);
-    expect(report.errors.some((e) => e.startsWith('restaurants[0] (R001):') && /discount/.test(e))).toBe(true);
-    expect(report.errors).toContain('restaurant count is 119, expected 120');
+    const withExtraField = sourceCopy();
+    (withExtraField.restaurants[0] as Record<string, unknown>).discount = 10;
+    const extra = validateDataset(withExtraField).report;
+    expect(
+      extra.errors.some((e) => e.startsWith('restaurants[0] (R001):') && /discount/.test(e)),
+    ).toBe(true);
+
+    const withMissingRecord = sourceCopy();
+    withMissingRecord.restaurants.pop();
+    expect(validateDataset(withMissingRecord).report.errors).toContain(
+      'restaurant count is 119, expected 120',
+    );
   });
 
   it('detects JSON/CSV disagreement', () => {
@@ -172,7 +206,9 @@ describe('dataset validator on malformed input', () => {
         };
       },
     });
-    await expect(seedCatalog(spy, { dataset: invalid })).rejects.toBeInstanceOf(DatasetValidationError);
+    await expect(seedCatalog(spy, { dataset: invalid })).rejects.toBeInstanceOf(
+      DatasetValidationError,
+    );
     expect(databaseCalls).toBe(0);
   });
 });

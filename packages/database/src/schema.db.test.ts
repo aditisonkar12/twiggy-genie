@@ -2,7 +2,13 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { getClientSchema, qualifiedTable } from './client.js';
 import type { PrismaClient } from './generated/prisma/client.js';
 import { seedCatalog } from './seed/catalog.js';
-import { createEvaluationUser, createOrderFixture, createTestClient, describeDb, randomHash } from './testing/db.js';
+import {
+  createEvaluationUser,
+  createOrderFixture,
+  createTestClient,
+  describeDb,
+  randomHash,
+} from './testing/db.js';
 
 describeDb('database schema (isolated test schema)', () => {
   let prisma: PrismaClient;
@@ -83,7 +89,9 @@ describeDb('database schema (isolated test schema)', () => {
     const user = await createEvaluationUser(prisma);
     const { cart, confirmation } = await createOrderFixture(prisma, user.id);
     // One cart per user.
-    await expect(prisma.cart.create({ data: { userId: user.id } })).rejects.toMatchObject({ code: 'P2002' });
+    await expect(prisma.cart.create({ data: { userId: user.id } })).rejects.toMatchObject({
+      code: 'P2002',
+    });
     // One line per dish per cart.
     await expect(
       prisma.cartItem.create({
@@ -105,15 +113,21 @@ describeDb('database schema (isolated test schema)', () => {
       }),
     ).rejects.toMatchObject({ code: 'P2002' });
     // Idempotency keys are unique per user; token and confirmation hashes are globally unique.
-    await prisma.idempotencyRecord.create({ data: { userId: user.id, key: 'k1', requestHash: 'h' } });
+    await prisma.idempotencyRecord.create({
+      data: { userId: user.id, key: 'k1', requestHash: 'h' },
+    });
     await expect(
       prisma.idempotencyRecord.create({ data: { userId: user.id, key: 'k1', requestHash: 'h2' } }),
     ).rejects.toMatchObject({ code: 'P2002' });
     const tokenHash = randomHash();
     const expiresAt = new Date(Date.now() + 60_000);
-    await prisma.accessToken.create({ data: { userId: user.id, purpose: 'evaluation', tokenHash, expiresAt } });
+    await prisma.accessToken.create({
+      data: { userId: user.id, purpose: 'evaluation', tokenHash, expiresAt },
+    });
     await expect(
-      prisma.accessToken.create({ data: { userId: user.id, purpose: 'evaluation', tokenHash, expiresAt } }),
+      prisma.accessToken.create({
+        data: { userId: user.id, purpose: 'evaluation', tokenHash, expiresAt },
+      }),
     ).rejects.toMatchObject({ code: 'P2002' });
   });
 
@@ -148,13 +162,24 @@ describeDb('database schema (isolated test schema)', () => {
       prepMinutes: 10,
       rating: 4,
     };
-    await reject(prisma.dish.create({ data: { ...dishBase, id: 'D9001', allergens: ['sesame'] } }), 'dishes_allergen_vocabulary');
     await reject(
-      prisma.dish.create({ data: { ...dishBase, id: 'D9002', vegType: 'nonveg', jainFriendly: true } }),
+      prisma.dish.create({ data: { ...dishBase, id: 'D9001', allergens: ['sesame'] } }),
+      'dishes_allergen_vocabulary',
+    );
+    await reject(
+      prisma.dish.create({
+        data: { ...dishBase, id: 'D9002', vegType: 'nonveg', jainFriendly: true },
+      }),
       'dishes_jain_implies_veg',
     );
-    await reject(prisma.dish.create({ data: { ...dishBase, id: 'D9003', pricePaise: 0 } }), 'dishes_price_positive');
-    await reject(prisma.dish.create({ data: { ...dishBase, id: 'D9004', spiceLevel: 6 } }), 'dishes_spice_level_range');
+    await reject(
+      prisma.dish.create({ data: { ...dishBase, id: 'D9003', pricePaise: 0 } }),
+      'dishes_price_positive',
+    );
+    await reject(
+      prisma.dish.create({ data: { ...dishBase, id: 'D9004', spiceLevel: 6 } }),
+      'dishes_spice_level_range',
+    );
     await reject(prisma.dish.create({ data: { ...dishBase, id: 'X1' } }), 'dishes_id_format');
 
     await reject(
@@ -162,14 +187,18 @@ describeDb('database schema (isolated test schema)', () => {
       'users_registered_have_credentials',
     );
     await reject(
-      prisma.user.create({ data: { email: 'Mixed@Example.com', passwordHash: 'x', city: 'Pune', diet: 'veg' } }),
+      prisma.user.create({
+        data: { email: 'Mixed@Example.com', passwordHash: 'x', city: 'Pune', diet: 'veg' },
+      }),
       'users_email_lowercase',
     );
 
     const user = await createEvaluationUser(prisma);
     const cart = await prisma.cart.create({ data: { userId: user.id } });
     await reject(
-      prisma.cartItem.create({ data: { cartId: cart.id, dishId: 'D0001', quantity: 0, unitPriceSnapshotPaise: 34300 } }),
+      prisma.cartItem.create({
+        data: { cartId: cart.id, dishId: 'D0001', quantity: 0, unitPriceSnapshotPaise: 34300 },
+      }),
       'cart_items_quantity_range',
     );
     await reject(
@@ -186,9 +215,17 @@ describeDb('database schema (isolated test schema)', () => {
       'orders_total_is_sum',
     );
 
-    const address = { label: 'Home', addressText: 'MG Road', latitude: 12.97, longitude: 77.59, isDefault: true };
+    const address = {
+      label: 'Home',
+      addressText: 'MG Road',
+      latitude: 12.97,
+      longitude: 77.59,
+      isDefault: true,
+    };
     await prisma.address.create({ data: { ...address, userId: user.id } });
-    await expect(prisma.address.create({ data: { ...address, userId: user.id } })).rejects.toThrow();
+    await expect(
+      prisma.address.create({ data: { ...address, userId: user.id } }),
+    ).rejects.toThrow();
     await prisma.address.create({ data: { ...address, userId: user.id, isDefault: false } });
     expect(await prisma.address.count({ where: { userId: user.id, isDefault: true } })).toBe(1);
   });
@@ -213,16 +250,24 @@ describeDb('database schema (isolated test schema)', () => {
 
     const user = await createEvaluationUser(prisma, { defaultBudgetPaise: 50000 });
     const { order } = await createOrderFixture(prisma, user.id, 'D0001');
-    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } });
+    const stored = await prisma.order.findUniqueOrThrow({
+      where: { id: order.id },
+      include: { items: true },
+    });
     expect(stored.subtotalPaise).toBe(68600);
     expect(stored.totalPaise).toBe(stored.subtotalPaise + stored.deliveryFeePaise);
-    const lineTotal = stored.items.reduce((sum, i) => sum + i.quantity * i.unitPriceSnapshotPaise, 0);
+    const lineTotal = stored.items.reduce(
+      (sum, i) => sum + i.quantity * i.unitPriceSnapshotPaise,
+      0,
+    );
     expect(lineTotal).toBe(stored.subtotalPaise);
 
     // Large values round-trip exactly; a float column would not guarantee this.
     const big = 2_000_000_099; // ₹2,00,00,000.99
     const u2 = await createEvaluationUser(prisma, { defaultBudgetPaise: big });
-    expect((await prisma.user.findUniqueOrThrow({ where: { id: u2.id } })).defaultBudgetPaise).toBe(big);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: u2.id } })).defaultBudgetPaise).toBe(
+      big,
+    );
 
     // The whole catalog sums exactly in SQL and in JS.
     const [sum] = await prisma.$queryRaw<{ total: bigint }[]>`

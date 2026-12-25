@@ -45,18 +45,41 @@ describeDb('catalog seed (dedicated empty schema)', () => {
       orphanDishes: 0,
     });
 
-    const dbRestaurantIds = (await prisma.restaurant.findMany({ select: { id: true }, orderBy: { id: 'asc' } })).map((r) => r.id);
+    const dbRestaurantIds = (
+      await prisma.restaurant.findMany({ select: { id: true }, orderBy: { id: 'asc' } })
+    ).map((r) => r.id);
     expect(dbRestaurantIds).toEqual(dataset.restaurants.map((r) => r.id).sort());
-    const dbDishIds = (await prisma.dish.findMany({ select: { id: true }, orderBy: { id: 'asc' } })).map((d) => d.id);
+    const dbDishIds = (
+      await prisma.dish.findMany({ select: { id: true }, orderBy: { id: 'asc' } })
+    ).map((d) => d.id);
     expect(dbDishIds).toEqual(dataset.dishes.map((d) => d.id).sort());
   });
 
   it('identifies closed restaurants and keeps overnight hours unchanged in the database', async () => {
-    const closed = await prisma.restaurant.findMany({ where: { isOpen: false }, select: { id: true }, orderBy: { id: 'asc' } });
-    expect(closed.map((r) => r.id)).toEqual(['R013', 'R026', 'R039', 'R052', 'R065', 'R078', 'R091', 'R104', 'R117']);
-    const overnight = await prisma.restaurant.findMany({ where: { openHours: '18:00-02:00' }, select: { id: true } });
+    const closed = await prisma.restaurant.findMany({
+      where: { isOpen: false },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+    });
+    expect(closed.map((r) => r.id)).toEqual([
+      'R013',
+      'R026',
+      'R039',
+      'R052',
+      'R065',
+      'R078',
+      'R091',
+      'R104',
+      'R117',
+    ]);
+    const overnight = await prisma.restaurant.findMany({
+      where: { openHours: '18:00-02:00' },
+      select: { id: true },
+    });
     expect(overnight).toHaveLength(12);
-    expect((await prisma.restaurant.findUniqueOrThrow({ where: { id: 'R010' } })).openHours).toBe('18:00-02:00');
+    expect((await prisma.restaurant.findUniqueOrThrow({ where: { id: 'R010' } })).openHours).toBe(
+      '18:00-02:00',
+    );
   });
 
   it('imports allergen arrays and allows array queries', async () => {
@@ -65,7 +88,9 @@ describeDb('catalog seed (dedicated empty schema)', () => {
     expect((await prisma.dish.findUniqueOrThrow({ where: { id: 'D0001' } })).allergens).toEqual([]);
     const withPeanut = await prisma.dish.count({ where: { allergens: { has: 'peanut' } } });
     expect(withPeanut).toBe(dataset.dishes.filter((d) => d.allergens.includes('peanut')).length);
-    const shellfishFree = await prisma.dish.count({ where: { NOT: { allergens: { hasSome: ['shellfish'] } } } });
+    const shellfishFree = await prisma.dish.count({
+      where: { NOT: { allergens: { hasSome: ['shellfish'] } } },
+    });
     expect(shellfishFree).toBe(3000 - (dataset.report.stats.allergenCounts.shellfish ?? 0));
   });
 
@@ -88,7 +113,10 @@ describeDb('catalog seed (dedicated empty schema)', () => {
   });
 
   it('safely restores drifted rows to the dataset values', async () => {
-    await prisma.dish.update({ where: { id: 'D0001' }, data: { pricePaise: 100, allergens: ['peanut'] } });
+    await prisma.dish.update({
+      where: { id: 'D0001' },
+      data: { pricePaise: 100, allergens: ['peanut'] },
+    });
     await prisma.restaurant.update({ where: { id: 'R013' }, data: { isOpen: true } });
 
     const result = await seedCatalog(prisma, { dataset });
@@ -98,15 +126,26 @@ describeDb('catalog seed (dedicated empty schema)', () => {
       pricePaise: 34300,
       allergens: [],
     });
-    expect((await prisma.restaurant.findUniqueOrThrow({ where: { id: 'R013' } })).isOpen).toBe(false);
+    expect((await prisma.restaurant.findUniqueOrThrow({ where: { id: 'R013' } })).isOpen).toBe(
+      false,
+    );
     expect((await verifyCatalog(prisma, { dataset })).ok).toBe(true);
   });
 
   it('reports rows outside the dataset without deleting them', async () => {
     await prisma.restaurant.create({
       data: {
-        id: 'R999', name: 'Test Kitchen', city: 'Pune', cuisine: 'Test', description: 'test',
-        latitude: 18.5, longitude: 73.8, rating: 4, openHours: '10:00-22:00', isOpen: true, priceBand: 1,
+        id: 'R999',
+        name: 'Test Kitchen',
+        city: 'Pune',
+        cuisine: 'Test',
+        description: 'test',
+        latitude: 18.5,
+        longitude: 73.8,
+        rating: 4,
+        openHours: '10:00-22:00',
+        isOpen: true,
+        priceBand: 1,
       },
     });
     const result = await seedCatalog(prisma, { dataset });

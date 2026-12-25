@@ -92,11 +92,16 @@ export async function verifyCatalog(
     }
   }
   const dishesPerRestaurant: Record<string, number> = {};
-  for (const n of perRestaurant.values()) dishesPerRestaurant[n] = (dishesPerRestaurant[n] ?? 0) + 1;
+  for (const n of perRestaurant.values())
+    dishesPerRestaurant[n] = (dishesPerRestaurant[n] ?? 0) + 1;
 
-  const missingRestaurantIds = [...expectedRestaurants.keys()].filter((id) => !actualRestaurants.has(id));
+  const missingRestaurantIds = [...expectedRestaurants.keys()].filter(
+    (id) => !actualRestaurants.has(id),
+  );
   const missingDishIds = [...expectedDishes.keys()].filter((id) => !actualDishes.has(id));
-  const extraRestaurantIds = [...actualRestaurants.keys()].filter((id) => !expectedRestaurants.has(id));
+  const extraRestaurantIds = [...actualRestaurants.keys()].filter(
+    (id) => !expectedRestaurants.has(id),
+  );
   const extraDishIds = [...actualDishes.keys()].filter((id) => !expectedDishes.has(id));
 
   return {

@@ -93,7 +93,8 @@ export class DatasetValidationError extends Error {
 /** Default location: <workspace root>/data/source. */
 export function resolveDatasetDir(cwd: string = process.cwd()): string {
   const root = findWorkspaceRoot(cwd);
-  if (!root) throw new Error('Cannot locate the workspace root (pnpm-workspace.yaml) to find data/source');
+  if (!root)
+    throw new Error('Cannot locate the workspace root (pnpm-workspace.yaml) to find data/source');
   return join(root, 'data', 'source');
 }
 
@@ -140,7 +141,9 @@ export function loadDataset(
       restaurants: parse('restaurants.json', texts['restaurants.json'] as string),
       dishes: parse('dishes.json', texts['dishes.json'] as string),
       intents: parse('intents.json', texts['intents.json'] as string),
-      ...(texts['restaurants.csv'] !== undefined ? { restaurantsCsv: texts['restaurants.csv'] } : {}),
+      ...(texts['restaurants.csv'] !== undefined
+        ? { restaurantsCsv: texts['restaurants.csv'] }
+        : {}),
       ...(texts['dishes.csv'] !== undefined ? { dishesCsv: texts['dishes.csv'] } : {}),
       fileHashes,
     },
@@ -153,11 +156,17 @@ export function validateDataset(
   input: RawDatasetInput,
   options: { expected?: DatasetExpectations | null } = {},
 ): ValidatedDataset {
-  const expected = options.expected === undefined ? COMPETITION_DATASET_EXPECTATIONS : options.expected;
+  const expected =
+    options.expected === undefined ? COMPETITION_DATASET_EXPECTATIONS : options.expected;
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  const restaurants = parseRecords('restaurants', input.restaurants, SourceRestaurantSchema, errors);
+  const restaurants = parseRecords(
+    'restaurants',
+    input.restaurants,
+    SourceRestaurantSchema,
+    errors,
+  );
   const dishes = parseRecords('dishes', input.dishes, SourceDishSchema, errors);
   const intents = parseRecords('intents', input.intents, SourceIntentSchema, errors);
 
@@ -244,7 +253,13 @@ export function validateDataset(
   const csv = { checked: false, restaurantMismatches: 0, dishMismatches: 0 };
   if (input.restaurantsCsv !== undefined && input.dishesCsv !== undefined) {
     csv.checked = true;
-    csv.restaurantMismatches = compareCsv('restaurants.csv', input.restaurantsCsv, restaurants, csvToRestaurant, errors);
+    csv.restaurantMismatches = compareCsv(
+      'restaurants.csv',
+      input.restaurantsCsv,
+      restaurants,
+      csvToRestaurant,
+      errors,
+    );
     csv.dishMismatches = compareCsv('dishes.csv', input.dishesCsv, dishes, csvToDish, errors);
   } else {
     warnings.push('CSV cross-check skipped: restaurants.csv and/or dishes.csv not found');
@@ -286,7 +301,12 @@ export function assertDatasetValid(dataset: ValidatedDataset): ValidatedDataset 
 
 // ---------------------------------------------------------------------------
 
-function parseRecords<T>(label: string, value: unknown, schema: z.ZodType<T>, errors: string[]): T[] {
+function parseRecords<T>(
+  label: string,
+  value: unknown,
+  schema: z.ZodType<T>,
+  errors: string[],
+): T[] {
   if (!Array.isArray(value)) {
     errors.push(`${label}: expected a JSON array at the top level`);
     return [];
@@ -299,7 +319,9 @@ function parseRecords<T>(label: string, value: unknown, schema: z.ZodType<T>, er
       return;
     }
     const id =
-      record && typeof record === 'object' && 'id' in record ? ` (${String((record as { id: unknown }).id)})` : '';
+      record && typeof record === 'object' && 'id' in record
+        ? ` (${String((record as { id: unknown }).id)})`
+        : '';
     for (const issue of result.error.issues) {
       const field = issue.path.map(String).join('.');
       const top = issue.path[0];
@@ -341,7 +363,11 @@ function findIdenticalDishes(dishes: SourceDish[]): [string, string][] {
 }
 
 function csvBool(value: string | undefined): boolean | string {
-  return value === 'True' ? true : value === 'False' ? false : `invalid boolean ${JSON.stringify(value)}`;
+  return value === 'True'
+    ? true
+    : value === 'False'
+      ? false
+      : `invalid boolean ${JSON.stringify(value)}`;
 }
 
 function csvToRestaurant(row: Record<string, string>): Record<string, unknown> {

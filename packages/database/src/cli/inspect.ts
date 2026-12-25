@@ -13,6 +13,10 @@ await runDatabaseCli('db:inspect', async (prisma) => {
   for (const t of tables) console.log(`${t.name.padEnd(28)} ${t.rows} rows`);
   printHeading('Applied migrations');
   if (migrations === null) console.log('(none: _prisma_migrations does not exist yet)');
-  else for (const m of migrations) console.log(`${m.name}  ${m.finishedAt ? 'applied' : 'NOT FINISHED'}${m.rolledBackAt ? ' (rolled back)' : ''}`);
+  else
+    for (const m of migrations)
+      console.log(
+        `${m.name}  ${m.finishedAt ? 'applied' : 'NOT FINISHED'}${m.rolledBackAt ? ' (rolled back)' : ''}`,
+      );
   return true;
 });

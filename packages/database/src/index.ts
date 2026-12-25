@@ -36,5 +36,11 @@ export {
 // Model types (User, Restaurant, Dish, Cart, Order, ...).
 export type * from './generated/prisma/models.js';
 export { type DatabaseInspection, inspectDatabase } from './inspect.js';
-export { type SeedResult, seedCatalog, toDishRow, toRestaurantRow, type UpsertCounts } from './seed/catalog.js';
+export {
+  type SeedResult,
+  seedCatalog,
+  toDishRow,
+  toRestaurantRow,
+  type UpsertCounts,
+} from './seed/catalog.js';
 export { type CatalogVerification, verifyCatalog } from './seed/verify.js';

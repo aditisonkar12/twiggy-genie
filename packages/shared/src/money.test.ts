@@ -17,7 +17,17 @@ describe('money conversion (integer paise)', () => {
   });
 
   it('rejects invalid amounts', () => {
-    for (const bad of [-1, '-1', 1.234, '1.234', Number.NaN, Number.POSITIVE_INFINITY, '1e3', '', 'abc']) {
+    for (const bad of [
+      -1,
+      '-1',
+      1.234,
+      '1.234',
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      '1e3',
+      '',
+      'abc',
+    ]) {
       expect(() => rupeesToPaise(bad)).toThrow(RangeError);
     }
   });

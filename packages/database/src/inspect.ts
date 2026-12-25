@@ -1,4 +1,9 @@
-import { checkDatabaseConnection, type DatabaseConnectionInfo, getClientSchema, qualifiedTable } from './client.js';
+import {
+  checkDatabaseConnection,
+  type DatabaseConnectionInfo,
+  getClientSchema,
+  qualifiedTable,
+} from './client.js';
 import type { PrismaClient } from './generated/prisma/client.js';
 
 export interface DatabaseInspection {

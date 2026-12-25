@@ -106,7 +106,9 @@ export interface DatabaseConnectionInfo {
 }
 
 /** Runs a trivial query and returns server details, or throws a sanitised error. */
-export async function checkDatabaseConnection(client: PrismaClient): Promise<DatabaseConnectionInfo> {
+export async function checkDatabaseConnection(
+  client: PrismaClient,
+): Promise<DatabaseConnectionInfo> {
   const started = performance.now();
   try {
     const rows = await client.$queryRaw<{ database: string; version: string }[]>`
@@ -142,6 +144,10 @@ export function describeDatabaseError(error: unknown): string {
     case '28000':
       return 'access not authorised (check the role and SSL settings)';
     default:
-      return code ? `driver error ${code}` : (err?.message ?? 'unknown error').replace(/postgres(ql)?:\/\/\S+/g, (url) => redactDatabaseUrl(url));
+      return code
+        ? `driver error ${code}`
+        : (err?.message ?? 'unknown error').replace(/postgres(ql)?:\/\/\S+/g, (url) =>
+            redactDatabaseUrl(url),
+          );
   }
 }

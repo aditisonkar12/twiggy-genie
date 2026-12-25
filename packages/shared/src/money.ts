@@ -27,7 +27,9 @@ export function rupeesToPaise(rupees: number | string): number {
   const text = typeof rupees === 'number' ? numberToPlainString(rupees) : rupees.trim();
   const match = RUPEE_AMOUNT.exec(text);
   if (!match) {
-    throw new RangeError(`Invalid rupee amount: expected a non-negative value with at most 2 decimals`);
+    throw new RangeError(
+      `Invalid rupee amount: expected a non-negative value with at most 2 decimals`,
+    );
   }
   const whole = Number(match[1]);
   const fraction = Number((match[2] ?? '').padEnd(2, '0'));

@@ -14,11 +14,16 @@ await runDatabaseCli('db:seed', async (prisma) => {
 
   printHeading('Database');
   const info = await checkDatabaseConnection(prisma);
-  console.log(`Connected: database "${info.database}", schema "${info.schema}", PostgreSQL ${info.serverVersion}`);
+  console.log(
+    `Connected: database "${info.database}", schema "${info.schema}", PostgreSQL ${info.serverVersion}`,
+  );
 
   printHeading('Seeding catalog');
   const result = await seedCatalog(prisma, { dataset });
-  for (const [label, c] of [['Restaurants', result.restaurants], ['Dishes', result.dishes]] as const) {
+  for (const [label, c] of [
+    ['Restaurants', result.restaurants],
+    ['Dishes', result.dishes],
+  ] as const) {
     console.log(
       `${label.padEnd(12)} total ${c.total}: inserted ${c.inserted}, updated ${c.updated}, unchanged ${c.unchanged}`,
     );
@@ -33,10 +38,18 @@ await runDatabaseCli('db:seed', async (prisma) => {
   printHeading('Verification against data/source');
   const verification = await verifyCatalog(prisma, { dataset });
   const c = verification.counts;
-  console.log(`Restaurants ${c.restaurants}, dishes ${c.dishes}, closed ${c.closedRestaurants}, overnight ${c.overnightRestaurants}`);
-  console.log(`Dishes per restaurant: ${JSON.stringify(c.dishesPerRestaurant)}; orphan dishes: ${c.orphanDishes}`);
+  console.log(
+    `Restaurants ${c.restaurants}, dishes ${c.dishes}, closed ${c.closedRestaurants}, overnight ${c.overnightRestaurants}`,
+  );
+  console.log(
+    `Dishes per restaurant: ${JSON.stringify(c.dishesPerRestaurant)}; orphan dishes: ${c.orphanDishes}`,
+  );
   console.log(`Field mismatches: ${verification.mismatches.length}`);
   for (const m of verification.mismatches) console.log(`  x ${m}`);
-  console.log(verification.ok ? '\nSeed verified: database matches the dataset exactly.' : '\nVerification FAILED.');
+  console.log(
+    verification.ok
+      ? '\nSeed verified: database matches the dataset exactly.'
+      : '\nVerification FAILED.',
+  );
   return verification.ok;
 });
