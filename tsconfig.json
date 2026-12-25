@@ -1,12 +1,6 @@
-
 {
+  // Root config intentionally type-checks nothing: every workspace package
+  // owns its own tsconfig.json, and `pnpm typecheck` runs them via Turborepo.
   "extends": "./tsconfig.base.json",
-  "compilerOptions": {
-    "noEmit": true
-  },
-  "exclude": [
-    "node_modules",
-    "dist",
-    ".next"
-  ]
+  "files": []
 }

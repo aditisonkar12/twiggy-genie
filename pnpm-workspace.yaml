@@ -1,3 +1,25 @@
 packages:
   - "apps/*"
   - "packages/*"
+
+# Dependencies explicitly allowed to run install scripts (pnpm blocks all others).
+# esbuild (used by tsx) verifies its native binary in postinstall.
+allowBuilds:
+  esbuild: true
+
+# Single source of truth for shared dependency versions.
+# Workspace manifests reference these with "catalog:".
+catalog:
+  "@biomejs/biome": 2.6.12
+  "@types/node": 24.19.5
+  "@types/react": 19.3.4
+  "@types/react-dom": 19.3.0
+  fastify: 5.12.10
+  next: 16.5.3
+  react: 19.3.1
+  react-dom: 19.3.1
+  tsx: 4.23.16
+  turbo: 2.11.17
+  typescript: 6.0.3
+  vitest: 5.1.2
+  zod: 4.6.7

@@ -68,7 +68,7 @@ twiggy-genie/
 │   ├── shared/               # shared types, schemas, errors
 │   ├── commerce/             # domain services and policy enforcement
 │   ├── guardrails/           # diet/allergen/budget/confirmation checks
-│   └── config/               # shared lint/TypeScript configuration
+│   └── config/               # validated environment configuration (Zod)
 ├── data/
 │   └── source/               # original supplied dataset; do not edit
 ├── evaluations/
@@ -80,17 +80,27 @@ twiggy-genie/
 │   ├── security/
 │   └── e2e/
 ├── docs/
+│   ├── AUDIT.md
 │   ├── API_CONTRACT.md
 │   ├── MCP_TOOLS.md
 │   ├── SECURITY.md
 │   └── EVALUATION.md
 ├── .env.example
 ├── .gitignore
+├── biome.json                # lint + format
 ├── package.json
-├── pnpm-workspace.yaml
+├── pnpm-workspace.yaml       # workspace + pinned dependency catalog
+├── tsconfig.base.json        # shared compiler options
+├── turbo.json                # task graph
 ├── README.md
 └── ARCHITECTURE.md
 ```
+
+Build model: every package is ESM (`"type": "module"`) and is compiled
+by `tsc` to `dist/` (`NodeNext` resolution, `.js` + `.d.ts` exports).
+Apps consume the compiled packages; Turborepo builds dependencies first.
+The Next.js app uses `Bundler` resolution on top of the same compiled
+packages. See `docs/AUDIT.md` §4.
 
 ## 5. Responsibilities and trust boundaries
 

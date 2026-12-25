@@ -1,10 +1,25 @@
-
 {
   "name": "twiggy-genie",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "packageManager": "pnpm@12.30.1",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "catalog:",
+    "turbo": "catalog:",
+    "typescript": "catalog:"
   }
 }

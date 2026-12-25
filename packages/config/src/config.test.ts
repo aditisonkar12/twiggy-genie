@@ -1,0 +1,161 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  agentEnvSchema,
+  apiEnvSchema,
+  EnvValidationError,
+  findWorkspaceRoot,
+  loadRootEnvFile,
+  parseEnv,
+  webEnvSchema,
+} from './index.js';
+
+// Obviously fake test values; never real credentials.
+const VALID_SECRET = 'test-secret-0123456789abcdefghijklmnopqrstuv';
+const VALID_DB = 'postgresql://twiggy:twiggy@localhost:5432/twiggy_test';
+
+describe('parseEnv', () => {
+  it('applies documented defaults for optional variables', () => {
+    const env = parseEnv('api', apiEnvSchema, {
+      DATABASE_URL: VALID_DB,
+      AUTH_SECRET: VALID_SECRET,
+    });
+    expect(env.API_PORT).toBe(4000);
+    expect(env.BUSINESS_TIMEZONE).toBe('Asia/Kolkata');
+    expect(env.ENFORCE_OPENING_HOURS).toBe(true);
+    expect(env.CONFIRMATION_TTL_SECONDS).toBe(300);
+    expect(env.DELIVERY_FEE_PAISE).toBe(0);
+    expect(env.MCP_URL).toBe('http://localhost:4000/mcp');
+  });
+
+  it('names every missing required variable without leaking values', () => {
+    let error: unknown;
+    try {
+      parseEnv('api', apiEnvSchema, { AUTH_SECRET: 'short-but-sensitive-value' });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(EnvValidationError);
+    const message = (error as EnvValidationError).message;
+    expect(message).toContain('DATABASE_URL: is required but not set');
+    expect(message).toContain('AUTH_SECRET: must be at least 32 characters');
+    expect(message).not.toContain('short-but-sensitive-value');
+  });
+
+  it('treats empty strings as unset', () => {
+    expect(() =>
+      parseEnv('api', apiEnvSchema, { DATABASE_URL: '  ', AUTH_SECRET: VALID_SECRET }),
+    ).toThrow(/DATABASE_URL: is required but not set/);
+  });
+
+  it('rejects non-PostgreSQL database URLs', () => {
+    expect(() =>
+      parseEnv('api', apiEnvSchema, {
+        DATABASE_URL: 'mysql://user:pass@localhost/db',
+        AUTH_SECRET: VALID_SECRET,
+      }),
+    ).toThrow(/postgres/);
+  });
+
+  it('accepts Neon-style URLs with query parameters', () => {
+    const env = parseEnv('api', apiEnvSchema, {
+      DATABASE_URL:
+        'postgresql://user:pass@ep-example-123.eu-central-1.aws.neon.tech/neondb?sslmode=require',
+      AUTH_SECRET: VALID_SECRET,
+    });
+    expect(env.DATABASE_URL).toContain('sslmode=require');
+  });
+
+  it('rejects the .env.example placeholder secret', () => {
+    expect(() =>
+      parseEnv('api', apiEnvSchema, {
+        DATABASE_URL: VALID_DB,
+        AUTH_SECRET: 'replace-with-a-random-string-of-at-least-32-characters',
+      }),
+    ).toThrow(/placeholder/);
+  });
+
+  it('parses boolean and numeric strings strictly', () => {
+    const env = parseEnv('api', apiEnvSchema, {
+      DATABASE_URL: VALID_DB,
+      AUTH_SECRET: VALID_SECRET,
+      ENFORCE_OPENING_HOURS: 'false',
+      API_PORT: '8080',
+    });
+    expect(env.ENFORCE_OPENING_HOURS).toBe(false);
+    expect(env.API_PORT).toBe(8080);
+    expect(() =>
+      parseEnv('api', apiEnvSchema, {
+        DATABASE_URL: VALID_DB,
+        AUTH_SECRET: VALID_SECRET,
+        API_PORT: '99999',
+      }),
+    ).toThrow(/API_PORT/);
+  });
+
+  it('rejects an invalid business time zone', () => {
+    expect(() =>
+      parseEnv('api', apiEnvSchema, {
+        DATABASE_URL: VALID_DB,
+        AUTH_SECRET: VALID_SECRET,
+        BUSINESS_TIMEZONE: 'Mars/Olympus_Mons',
+      }),
+    ).toThrow(/BUSINESS_TIMEZONE/);
+  });
+
+  it('requires ANTHROPIC_API_KEY when the agent uses the anthropic provider', () => {
+    const base = { DATABASE_URL: VALID_DB, AUTH_SECRET: VALID_SECRET };
+    expect(() => parseEnv('agent', agentEnvSchema, base)).toThrow(
+      /ANTHROPIC_API_KEY: is required when LLM_PROVIDER=anthropic/,
+    );
+    const env = parseEnv('agent', agentEnvSchema, { ...base, ANTHROPIC_API_KEY: 'test-key' });
+    expect(env.LLM_MODEL).toBe('claude-opus-5-5');
+  });
+
+  it('reports the missing provider key together with other missing variables', () => {
+    expect(() => parseEnv('agent', agentEnvSchema, {})).toThrow(
+      /DATABASE_URL: is required[\s\S]*AUTH_SECRET: is required[\s\S]*ANTHROPIC_API_KEY: is required when LLM_PROVIDER=anthropic/,
+    );
+  });
+
+  it('lets the web app start with defaults only', () => {
+    expect(parseEnv('web', webEnvSchema, {}).API_URL).toBe('http://localhost:4000');
+  });
+});
+
+describe('loadRootEnvFile', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function makeWorkspace(envContents?: string): { root: string; nested: string } {
+    const root = mkdtempSync(join(tmpdir(), 'twiggy-config-'));
+    dirs.push(root);
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: []\n');
+    if (envContents !== undefined) writeFileSync(join(root, '.env'), envContents);
+    const nested = join(root, 'apps', 'api');
+    mkdirSync(nested, { recursive: true });
+    return { root, nested };
+  }
+
+  it('finds the workspace root from a nested directory', () => {
+    const { root, nested } = makeWorkspace();
+    expect(findWorkspaceRoot(nested)).toBe(root);
+  });
+
+  it('loads the root .env without overriding existing variables', () => {
+    const { root, nested } = makeWorkspace('A=from-file\nB=from-file\n');
+    const target: NodeJS.ProcessEnv = { A: 'from-platform' };
+    expect(loadRootEnvFile({ cwd: nested, target })).toBe(join(root, '.env'));
+    expect(target.A).toBe('from-platform');
+    expect(target.B).toBe('from-file');
+  });
+
+  it('returns undefined when no .env exists', () => {
+    const { nested } = makeWorkspace();
+    expect(loadRootEnvFile({ cwd: nested, target: {} })).toBeUndefined();
+  });
+});

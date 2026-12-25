@@ -1,12 +1,26 @@
-
 {
   "name": "@twiggy/mcp-server",
   "version": "1.0.0",
   "private": true,
+  "description": "Remote MCP server (Streamable HTTP at /mcp) exposing the eight Twiggy tools.",
+  "type": "module",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "tsx watch --clear-screen=false src/server.ts",
     "start": "node dist/server.js",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@twiggy/commerce": "workspace:*",
+    "@twiggy/config": "workspace:*",
+    "@twiggy/shared": "workspace:*",
+    "fastify": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   }
 }

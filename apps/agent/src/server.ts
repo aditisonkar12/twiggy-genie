@@ -1,0 +1,39 @@
+import { agentEnvSchema, EnvValidationError, loadRootEnvFile, parseEnv } from '@twiggy/config';
+import { buildApp, SERVICE_NAME } from './app.js';
+
+loadRootEnvFile();
+
+function loadEnv() {
+  try {
+    return parseEnv(SERVICE_NAME, agentEnvSchema);
+  } catch (error) {
+    if (error instanceof EnvValidationError) {
+      console.error(error.message);
+      process.exit(1);
+    }
+    throw error;
+  }
+}
+
+const env = loadEnv();
+const app = buildApp({ logger: { level: env.LOG_LEVEL } });
+
+async function shutdown(signal: NodeJS.Signals): Promise<void> {
+  app.log.info({ signal }, 'shutting down');
+  try {
+    await app.close();
+    process.exit(0);
+  } catch (error) {
+    app.log.error(error, 'error during shutdown');
+    process.exit(1);
+  }
+}
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);
+
+try {
+  await app.listen({ host: env.HOST, port: env.AGENT_PORT });
+} catch (error) {
+  app.log.error(error, 'failed to start');
+  process.exit(1);
+}
