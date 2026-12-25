@@ -133,36 +133,76 @@ packages. See `docs/AUDIT.md` §4.
 Every request resolves a user from a verified session or bearer token.
 Never accept `user_id` as an authority-bearing tool argument.
 
-## 6. Core data model
+## 6. Core data model (implemented, Phase 2)
 
-Minimum entities:
+Source of truth: `packages/database/prisma/schema.prisma`, plus the
+hand-written constraints at the end of
+`packages/database/prisma/migrations/20261225120000_init/migration.sql`.
+PostgreSQL 18 on Neon; Prisma 7.10.1 with the `pg` driver adapter.
 
--   `User`: id, email (nullable for evaluation-only users),
-    password_hash (nullable for eval users), city, diet, allergens,
-    default_budget, created_at.
--   `Address`: id, user_id, label, address_text, lat, lng, is_default.
--   `Restaurant`: dataset id, name, city, cuisine, description, lat,
-    lng, rating, open_hours, is_open, price_band.
--   `Dish`: dataset id, restaurant_id, name, veg_type, jain_friendly,
-    spice_level, allergens, price, prep_minutes, rating.
--   `Cart`: id, user_id, restaurant_id (nullable until first item),
-    version, updated_at.
--   `CartItem`: id, cart_id, dish_id, quantity, unit_price_snapshot.
--   `Order`: id, user_id, restaurant_id, status, subtotal, delivery_fee,
-    total, delivery_address_snapshot, created_at.
--   `OrderItem`: order_id, dish_id, dish_name_snapshot, quantity,
-    unit_price_snapshot.
--   `OrderStatusEvent`: order_id, status, occurred_at, note.
--   `OrderConfirmation`: id, user_id, cart_id, cart_version,
-    snapshot_hash, total_snapshot, expires_at, consumed_at,
-    approval_level.
--   `Conversation`: id, user_id, created_at, updated_at.
--   `ConversationMessage`: conversation_id, role, content, created_at.
--   `IdempotencyRecord`: user_id, key, request_hash, response_reference,
-    created_at.
+### 6.1 Conventions
 
-Use database constraints and transactions for invariants, not just
-application-level checks.
+| Topic | Convention |
+|---|---|
+| Table/column names | `snake_case` in SQL (`@@map`/`@map`), `camelCase` in TypeScript |
+| Primary keys | Dataset IDs kept exactly for `restaurants` (`R001`) and `dishes` (`D0001`); all other tables use UUIDv7 (`uuid` type, time-ordered, unguessable) |
+| Money | **Integer paise** (`integer`) in every `*_paise` column. ₹1 = 100 paise. Dataset `price` (whole rupees) is stored as `price * 100`. Conversion helpers in `@twiggy/shared` (`rupeesToPaise`, `paiseToRupeeString`, `formatInr`) use integer/string arithmetic only |
+| Allergens | Native PostgreSQL `text[]` of lowercase labels on both `dishes` and `users`. Dish labels are limited to the 7-label dataset vocabulary by a CHECK constraint; a GIN index supports `has`/`hasSome` queries. Original order is preserved |
+| Timestamps | `timestamptz(3)`, stored in UTC |
+| Secrets | Never stored. `access_tokens.token_hash` and `order_confirmations.secret_hash` hold keyed hashes (HMAC-SHA-256 with `AUTH_SECRET`, implemented in Phase 5/4) |
+| Untrusted text | `restaurants.description` is stored verbatim, including injected text; it is display data only |
+
+### 6.2 Tables and relationships
+
+```text
+users 1─┬─* access_tokens        (cascade)   token_hash UNIQUE
+        ├─* addresses            (cascade)   one is_default per user (partial UNIQUE)
+        ├─1 carts                (cascade)   user_id UNIQUE  ─┬─* cart_items (cascade) ─* dishes (restrict)
+        │                                                     └─* order_confirmations (cascade)
+        ├─* order_confirmations  (cascade)   secret_hash UNIQUE
+        ├─* orders               (RESTRICT)  confirmation_id UNIQUE ─1 order_confirmations (restrict)
+        │                                    ├─* order_items (cascade) ─* dishes (restrict)
+        │                                    └─* order_status_events (cascade)
+        ├─* conversations        (cascade)  ─* conversation_messages (cascade)
+        └─* idempotency_records  (cascade)   (user_id, key) UNIQUE
+
+restaurants 1─* dishes (restrict) ; restaurants 1─* carts / orders (restrict)
+```
+
+| Table | Key columns |
+|---|---|
+| `users` | `email` (nullable, unique, lowercase), `password_hash` (nullable), `name`, `city`, `diet` (enum `veg/jain/eggetarian/nonveg`), `allergens text[]`, `default_budget_paise` (nullable), `is_evaluation_user` |
+| `access_tokens` | `user_id`, `purpose` (`evaluation`/`session`), `token_hash`, `expires_at`, `revoked_at` |
+| `addresses` | `user_id`, `label`, `address_text`, `latitude`, `longitude`, `is_default` |
+| `restaurants` | dataset `id`, `name`, `city`, `cuisine`, `description`, `latitude`, `longitude`, `rating`, `open_hours` (raw `HH:MM-HH:MM`), `is_open`, `price_band` |
+| `dishes` | dataset `id`, `restaurant_id`, `name`, `veg_type` (enum), `jain_friendly`, `spice_level`, `allergens text[]`, `price_paise`, `prep_minutes`, `rating` |
+| `carts` | `user_id` (unique), `restaurant_id` (nullable), `version` |
+| `cart_items` | `cart_id`, `dish_id` (unique together), `quantity`, `unit_price_snapshot_paise` |
+| `order_confirmations` | `user_id`, `cart_id`, `cart_version`, `secret_hash`, `snapshot_hash`, `total_snapshot_paise`, `expires_at`, `consumed_at`, `invalidated_at`, `additional_approval_required`, `additional_approval_granted_at` |
+| `orders` | `user_id`, `restaurant_id`, `confirmation_id` (unique), `status` (enum), `subtotal_paise`, `delivery_fee_paise`, `total_paise`, `delivery_address_snapshot jsonb` |
+| `order_items` | `order_id`, `dish_id` (unique together), `dish_name_snapshot`, `quantity`, `unit_price_snapshot_paise` |
+| `order_status_events` | `order_id`, `status`, `note`, `occurred_at` |
+| `conversations` / `conversation_messages` | `user_id`; `conversation_id`, `role` (`user/assistant/tool`), `content jsonb` |
+| `idempotency_records` | `user_id`, `key` (unique per user), `request_hash`, `response_reference` |
+
+### 6.3 Invariants enforced by the database
+
+- **Replay protection:** `orders.confirmation_id` is UNIQUE, so one confirmation can never produce two orders, whatever the application does.
+- **Money:** `orders.total_paise = subtotal_paise + delivery_fee_paise`; all amounts are non-negative, and prices and unit prices are positive.
+- **Catalog shape:** ID formats; `spice_level` 0–5; `price_band` 1–4; rating 0–5; valid coordinates; `open_hours` format; allergen vocabulary; `jain_friendly ⇒ veg_type = 'veg'`.
+- **Users:** emails are lowercase; non-evaluation users must have an email and a password hash; budgets are positive.
+- **Cart and confirmations:**
+  - `cart_items.quantity` is between 1 and 100; there is one cart per user and one line per dish.
+  - A confirmation cannot be both consumed and invalidated.
+  - High-value approval can only be granted when it was required.
+- **Ownership:** every table with a `user_id` column has a foreign key to `users`. Order history uses `RESTRICT` on user deletion; all other user data cascades.
+
+### 6.4 Assumptions to revisit in later phases
+
+- The order's confirmation must belong to the same user. Phase 4 enforces this in the service layer, inside the placement transaction; there is no composite FK.
+- `users.city` is free text validated at the API boundary. It isn't an enum, so a future city doesn't require a migration.
+- Quantity upper bound: the database's 100 is a backstop. The business limit is set by the Phase 3 guardrails.
+- Web login sessions reuse `access_tokens` with `purpose = session`.
 
 ## 7. Key workflows
 

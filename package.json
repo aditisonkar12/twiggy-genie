@@ -15,7 +15,17 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
-    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "db:generate": "pnpm db:prepare && pnpm --filter @twiggy/database db:generate",
+    "db:validate": "pnpm db:prepare && pnpm --filter @twiggy/database db:validate",
+    "db:migrate:dev": "pnpm db:prepare && pnpm --filter @twiggy/database db:migrate:dev",
+    "db:migrate:deploy": "pnpm db:prepare && pnpm --filter @twiggy/database db:migrate:deploy",
+    "db:migrate:status": "pnpm db:prepare && pnpm --filter @twiggy/database db:migrate:status",
+    "db:seed": "pnpm db:prepare && pnpm --filter @twiggy/database db:seed",
+    "db:verify": "pnpm db:prepare && pnpm --filter @twiggy/database db:verify",
+    "db:inspect": "pnpm db:prepare && pnpm --filter @twiggy/database db:inspect",
+    "dataset:check": "pnpm db:prepare && pnpm --filter @twiggy/database dataset:check",
+    "db:prepare": "turbo run build generate --filter=@twiggy/database --output-logs=errors-only"
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",

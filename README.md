@@ -53,11 +53,54 @@ cp .env.example .env     # then fill in DATABASE_URL, AUTH_SECRET, ANTHROPIC_API
 | `pnpm lint` | Biome lint + format check (`pnpm lint:fix` applies safe fixes) |
 | `pnpm check` | lint + typecheck + test + build |
 
-Typecheck, build, test and lint need no environment variables. The services validate their environment at startup. If anything is missing, they exit with a list of the offending variable names, never their values.
+Typecheck, build and lint need no environment variables. The services validate their environment at startup. If anything is missing, they exit with a list of the offending variable names, never their values.
+
+## Database
+
+PostgreSQL (developed on Neon) with Prisma 7. The schema, migrations, seed and client live in `packages/database`. The data model is described in [ARCHITECTURE.md §6](ARCHITECTURE.md).
+
+### Setup
+
+1. Create a PostgreSQL database and set `DATABASE_URL` in `.env`.
+   - On Neon, use the **pooled** connection string with `?sslmode=require`.
+   - Migrations need a direct connection. If `DIRECT_DATABASE_URL` is empty, it is derived automatically by removing `-pooler` from the Neon host.
+   - For other providers that use a pooler, set `DIRECT_DATABASE_URL` explicitly.
+2. Apply migrations and load the catalog:
+
+```bash
+pnpm db:inspect           # read-only: connection, tables, row counts, applied migrations
+pnpm db:migrate:deploy    # apply committed migrations (never resets or drops data)
+pnpm db:seed              # validate data/source, then idempotently load 120 restaurants + 3,000 dishes
+pnpm db:verify            # compare every database row with data/source
+```
+
+### Commands
+
+| Command | Purpose |
+|---|---|
+| `pnpm dataset:check` | Offline validation report for `data/source` (no database) |
+| `pnpm db:generate` | Generate the Prisma client (also run automatically by build, typecheck and test) |
+| `pnpm db:validate` | Validate `schema.prisma` |
+| `pnpm db:migrate:status` | Show applied and pending migrations |
+| `pnpm db:migrate:deploy` | Apply pending migrations (safe for shared and production databases) |
+| `pnpm db:migrate:dev` | Create a new migration while developing. Needs a shadow database; Neon allows this, but never point it at production |
+| `pnpm db:seed` | Seed or refresh the catalog. Re-running inserts nothing, restores drifted rows, and never deletes |
+| `pnpm db:verify` / `pnpm db:inspect` | Read-only verification and inspection |
+
+**Seeding rules:**
+- The seed reads the original files in `data/source/` read-only. They are never modified.
+- Restaurant and dish IDs are preserved exactly.
+- If validation finds any error, the seed refuses to write anything and prints a report.
+
+**Money is stored as integer paise** (₹1 = 100 paise; dataset prices × 100). Never use floating-point arithmetic for amounts; use `rupeesToPaise` / `formatInr` from `@twiggy/shared`.
+
+### Tests
+
+`pnpm test` runs the database integration tests against your `DATABASE_URL`. They run in **throwaway schemas** (`twiggy_test_*`) that are migrated, used and then dropped, so your application data is never touched. Without `DATABASE_URL` those tests are reported as skipped; set `REQUIRE_DB_TESTS=1` to make that an error instead.
 
 ## Project Status
 
-Phase 1 (workspace foundation) is complete. The services currently expose only `GET /health`; commerce, MCP tools, agent and UI functionality are implemented in later phases (see [docs/AUDIT.md](docs/AUDIT.md) §5).
+Phases 1 (workspace foundation) and 2 (database, migrations, dataset seed) are complete. The services currently expose only `GET /health`. Commerce, MCP tools, agent and UI functionality come in later phases (see [docs/AUDIT.md](docs/AUDIT.md) §5).
 
 ## Competition
 

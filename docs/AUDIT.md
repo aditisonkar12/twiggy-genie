@@ -183,7 +183,7 @@ The 40 intents contain 13 distinct request texts. Intents 1–6 are unique. Inte
 | Spec documents | Present (`SECURITY.md` §7 corrected in Phase 1) |
 | Working monorepo: pnpm + Turborepo + TypeScript | **Present (Phase 1)** |
 | Validated environment configuration + `.env.example` | **Present (Phase 1)** |
-| Prisma schema, migrations, seed | Missing → Phase 2 |
+| Prisma schema, migrations, seed | **Present (Phase 2)**: 14 tables migrated to Neon, catalog seeded and verified (§8) |
 | Guardrails: diet, allergen, hours, budget | Missing → Phase 3 |
 | Commerce services: cart, confirmation, atomic placement, lifecycle | Missing → Phase 4 |
 | REST API incl. `POST /api/eval/token`, auth | Missing → Phase 5 |
@@ -209,7 +209,9 @@ The 40 intents contain 13 distinct request texts. Intents 1–6 are unique. Inte
 | G10 | LLM provider | **Decided.** Anthropic behind a provider interface; default `LLM_MODEL=claude-opus-5-5` |
 | G11 | Location of `ARCHITECTURE.md` | **Decided.** It stays in the repository root |
 | G12 | Deployment | Needs a long-running Node host for `/mcp` and the simulator. `/api/*` and `/mcp` must share one origin. Phase 10 |
-| G13 | Money representation | **Decided.** Integer paise internally; integer-rupee dataset prices are converted ×100 on seed |
+| G13 | Money representation | **Implemented (Phase 2).** Integer paise in every `*_paise` column; dataset prices ×100 on seed; conversion helpers in `@twiggy/shared` |
+| G14 | Neon pooled vs direct connection | **Implemented (Phase 2).** The app uses the pooled `DATABASE_URL`. Prisma CLI migrations use `DIRECT_DATABASE_URL`, or the direct host derived from the pooled URL by removing `-pooler` |
+| G15 | Allergen storage | **Implemented (Phase 2).** PostgreSQL `text[]` on dishes and users; dish vocabulary enforced by a CHECK constraint |
 
 ## 7. Reproducing this audit
 
@@ -219,4 +221,34 @@ git status --short data/source   # must print nothing
 node -e 'const r=require("./data/source/restaurants.json"),d=require("./data/source/dishes.json"),i=require("./data/source/intents.json");console.log(r.length,d.length,i.length)'   # 120 3000 40
 ```
 
-Phase 2 adds a permanent `verify:dataset` script that re-runs the full set of checks in §2.
+Since Phase 2, `pnpm dataset:check` re-runs the full set of checks in §2 offline, and `pnpm db:verify` compares the database with the files field by field.
+
+## 8. Phase 2: seed validation results (2026-12-25)
+
+**Offline validation (`pnpm dataset:check`)** found 0 errors. Every Phase 0 finding was reproduced independently by the strict Zod validator in `packages/database/src/dataset/`:
+
+| Check | Result |
+|---|---|
+| Restaurants / dishes / intents | 120 / 3000 / 40 |
+| Dishes per restaurant | 25 for all 120 restaurants |
+| Duplicate IDs; orphan dish references | none; none |
+| Missing or extra fields; wrong types | none. The schemas are `.strict()`, so any such field is an error |
+| Closed restaurants | 9: R013, R026, R039, R052, R065, R078, R091, R104, R117 |
+| Overnight hours | 12: R010 … R120 (`18:00-02:00`) |
+| JSON ↔ CSV | 0 mismatches across all fields of 3,120 records |
+| Warnings, imported unchanged | 8 non-template (injected) descriptions; `price_band` 4 absent; 430 dishes with `spice_level` 0; 882 dishes repeating a name within their restaurant; identical pairs D0763/D0774 and D2284/D2286; 12 overnight restaurants |
+
+**How the seed treats the source data:**
+- Prices are converted from rupees to paise (×100, integer arithmetic). Every other value is stored verbatim, including descriptions with prompt injections, allergen order and the raw `open_hours` strings.
+- Nothing is invented and nothing is corrected.
+- If validation finds any error, the seed refuses to write anything.
+
+**Neon development database (PostgreSQL 18.7, schema `public`):**
+1. The pre-migration read-only inspection showed an **empty schema**: no tables and no migration history, so no existing data was at risk.
+2. `prisma migrate deploy` applied `20261225120000_init`.
+3. `prisma migrate diff` (database → schema) is empty, so the hand-written constraints cause no drift.
+4. First seed: inserted 120 restaurants and 3,000 dishes in one transaction (about 1.6 s).
+5. Second seed: inserted 0, updated 0, unchanged 3,120, which shows the seed is idempotent.
+6. `pnpm db:verify` found 0 field mismatches, 0 missing rows and 0 extra rows.
+
+The dataset file hashes are unchanged from §1.
