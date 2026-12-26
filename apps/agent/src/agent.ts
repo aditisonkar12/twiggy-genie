@@ -402,7 +402,10 @@ export async function runTurn(deps: AgentDeps, req: TurnRequest): Promise<TurnSt
   } catch (error) {
     if (error instanceof LlmError) {
       if (error.code === 'LLM_ABORTED' || req.signal.aborted) return await finish('cancelled');
-      log.warn({ code: error.code, turnId }, 'llm step failed');
+      log.warn(
+        { code: error.code, turnId, ...(error.detail ? { detail: error.detail } : {}) },
+        'llm step failed',
+      );
       return await fail(error.code);
     }
     if (req.signal.aborted) return await finish('cancelled');

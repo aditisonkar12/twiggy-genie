@@ -10,42 +10,51 @@ import type { ConversationState } from './conversation/state.js';
 
 export type ConfirmationSignal = 'explicit' | 'ambiguous' | 'decline' | 'none';
 
-const CONFIRM_PHRASES = [
+/**
+ * Words an explicit confirmation may consist of. A message counts as explicit
+ * only if EVERY word is in this list and it contains a confirming word
+ * (CONFIRMING). Any other word (a dish, a change, a hedge such as "maybe" or
+ * "later", a negation, a question) makes it not explicit.
+ */
+const CONFIRM_VOCABULARY = new Set([
   'yes',
-  'yes please',
-  'yes place it',
-  'yes place the order',
-  'yes please place the order',
-  'yes go ahead',
-  'yes confirm',
-  'yes i confirm',
-  'yep',
   'yeah',
+  'yep',
+  'ok',
+  'okay',
+  'sure',
   'confirm',
   'confirmed',
-  'i confirm',
-  'go ahead',
-  'go ahead and place it',
-  'go ahead and place the order',
-  'place it',
-  'place the order',
-  'place my order',
-  'please place the order',
-  'please place my order',
-  'order it',
-  'ok place it',
-  'okay place it',
-  'ok place the order',
-  'okay place the order',
-  'sure place it',
-  'looks good place it',
-  'looks good place the order',
-];
+  'place',
+  'book',
+  'order',
+  'go',
+  'ahead',
+  'do',
+  'i',
+  'please',
+  'it',
+  'the',
+  'my',
+  'this',
+  'that',
+  'and',
+  'now',
+  'looks',
+  'good',
+  'great',
+  'perfect',
+  'fine',
+]);
+/** A bare "ok", "sure" or "looks good" is not explicit: one of these must be present. "order" counts only as the leading verb ("order it"), not as a noun ("my order"). */
+const CONFIRMING = /\b(yes|yeah|yep|confirm|confirmed|place|book|go ahead)\b|^order\b/;
 const DECLINE = /^(no|nope|nah|don'?t|do not|stop|cancel( it| that)?|wait|hold on|not yet)\b/;
 
 /**
  * Classifies the user's message as a confirmation of a pending preview.
- * Only short, unambiguous affirmatives count as explicit. Anything with a
+ * Only short, unambiguous affirmatives count as explicit: messages made only of
+ * confirmation words (CONFIRM_VOCABULARY), e.g. "Yes, confirm the order.",
+ * "Place order", "Okay, go ahead.". Anything with a
  * question mark, a hedge or a modification is ambiguous; silence (no
  * affirmative) is "none".
  */
@@ -55,11 +64,14 @@ export function classifyConfirmation(text: string): ConfirmationSignal {
   if (raw.includes('?'))
     return /\b(yes|yeah|yep|ok|okay|sure|confirm|place)\b/.test(raw) ? 'ambiguous' : 'none';
   const normalized = raw
+    .replace(/[’‘]/g, "'")
     .replace(/[^a-z' ]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (DECLINE.test(normalized)) return 'decline';
-  if (CONFIRM_PHRASES.includes(normalized)) return 'explicit';
+  const words = normalized.split(' ');
+  if (words.every((w) => CONFIRM_VOCABULARY.has(w)) && CONFIRMING.test(normalized))
+    return 'explicit';
   // Affirmative words mixed with anything else ("yes but…", "ok, add raita") are not a clear confirmation.
   if (/\b(yes|yeah|yep|ok|okay|sure|confirm|place|go ahead)\b/.test(normalized)) return 'ambiguous';
   return 'none';

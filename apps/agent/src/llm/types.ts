@@ -42,7 +42,25 @@ export interface LlmStep {
   parts: ContentPart[];
   stopReason: StopReason;
   providerReplay: unknown;
-  usage: { inputTokens: number; outputTokens: number };
+  usage: LlmUsage;
+}
+
+/**
+ * Token usage of one step, as reported by the provider. `inputTokens` excludes
+ * cached prompt tokens, which are reported separately (they are billed at
+ * different rates). Providers that do not cache may omit the cache fields.
+ */
+export interface LlmUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  /** Thinking/reasoning tokens, when the provider reports them (already included in outputTokens). */
+  thinkingTokens?: number;
+  /** Cost in USD as reported by the provider for this step, when it reports one. */
+  costUsd?: number;
+  /** True when the provider reported no usage for this step (token counts are then unknown, not zero). */
+  unavailable?: boolean;
 }
 
 export type LlmErrorCode =
@@ -55,6 +73,12 @@ export type LlmErrorCode =
 
 export class LlmError extends Error {
   override readonly name = 'LlmError';
+  /**
+   * Sanitized diagnostic from the provider (e.g. "Google AI Studio: model is
+   * rate-limited upstream"). For logs and evaluation reports only: never shown
+   * to the user, never contains credentials or request content.
+   */
+  detail?: string;
   constructor(
     readonly code: LlmErrorCode,
     message: string,

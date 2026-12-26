@@ -21,6 +21,7 @@
     "@anthropic-ai/sdk": "catalog:",
     "@fastify/cors": "catalog:",
     "@fastify/rate-limit": "catalog:",
+    "@google/genai": "catalog:",
     "@modelcontextprotocol/sdk": "catalog:",
     "@twiggy/auth": "workspace:*",
     "@twiggy/config": "workspace:*",

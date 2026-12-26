@@ -16,6 +16,8 @@
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
     "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "eval": "turbo run build --filter=@twiggy/evaluation^... --output-logs=errors-only && pnpm --filter @twiggy/evaluation eval",
+    "eval:real": "turbo run build --filter=@twiggy/evaluation^... --output-logs=errors-only && pnpm --filter @twiggy/evaluation eval:real",
     "db:generate": "pnpm db:prepare && pnpm --filter @twiggy/database db:generate",
     "db:validate": "pnpm db:prepare && pnpm --filter @twiggy/database db:validate",
     "db:migrate:dev": "pnpm db:prepare && pnpm --filter @twiggy/database db:migrate:dev",

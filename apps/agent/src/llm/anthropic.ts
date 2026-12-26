@@ -160,6 +160,8 @@ export function createAnthropicProvider(options: AnthropicOptions): LlmProvider 
           usage: {
             inputTokens: message.usage.input_tokens,
             outputTokens: message.usage.output_tokens,
+            cacheReadInputTokens: message.usage.cache_read_input_tokens ?? 0,
+            cacheCreationInputTokens: message.usage.cache_creation_input_tokens ?? 0,
           },
         };
       } catch (error) {

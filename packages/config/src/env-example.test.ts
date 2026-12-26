@@ -60,6 +60,9 @@ describe('.env.example', () => {
 
   it('contains no real credentials: secret-bearing values are empty or placeholders', () => {
     expect(example.ANTHROPIC_API_KEY).toBe('');
+    expect(example.OPENROUTER_API_KEY).toBe('');
+    expect(example.GOOGLE_API_KEY).toBe('');
+    expect(example.GOOGLE_BILLING_TIER).toBe('');
     expect(example.AUTH_SECRET).toMatch(/replace-with/);
     expect(example.DATABASE_URL).toBe(
       'postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require',

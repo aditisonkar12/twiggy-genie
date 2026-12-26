@@ -74,10 +74,42 @@ export const commerceShape = {
   ORDER_LIFECYCLE_SIMULATION: z.enum(['off', 'on_read']).default('on_read'),
 };
 
+/**
+ * A pinned, free OpenRouter model: `<author>/<slug>:free`. Moving aliases
+ * (`~author/…-latest`) and OpenRouter's own routers (`openrouter/…`, e.g. the
+ * auto-selecting `openrouter/free`) are rejected so evaluations are
+ * reproducible; only `:free` variants are accepted so no paid model can be
+ * configured. The pricing is verified again against OpenRouter at startup.
+ */
+export const FREE_OPENROUTER_MODEL =
+  /^(?!openrouter\/)[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*:free$/i;
+
 export const llmShape = {
-  LLM_PROVIDER: z.enum(['anthropic']).default('anthropic'),
+  /** anthropic (paid), openrouter (free models only) or google (Gemini API free tier only). */
+  LLM_PROVIDER: z.enum(['anthropic', 'openrouter', 'google']).default('anthropic'),
+  /** Anthropic model ID (LLM_PROVIDER=anthropic). */
   LLM_MODEL: z.string().min(1).default('claude-opus-5-5'),
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
+  OPENROUTER_API_KEY: z.string().min(1).optional(),
+  /** Pinned free OpenRouter model (LLM_PROVIDER=openrouter). */
+  OPENROUTER_MODEL: z
+    .string()
+    .regex(FREE_OPENROUTER_MODEL, 'must be a pinned free model ID of the form author/model:free')
+    .default('z-ai/glm-5.3:free'),
+  /** Minimum gap between OpenRouter requests (free models: 20 requests/minute). */
+  OPENROUTER_MIN_REQUEST_INTERVAL_MS: z.coerce.number().int().min(0).max(60_000).default(3_100),
+  /** Gemini API key (LLM_PROVIDER=google). Server-side only. */
+  GOOGLE_API_KEY: z.string().min(1).optional(),
+  /** The only accepted Gemini model: no other model can be selected by configuration. */
+  GOOGLE_MODEL: z.enum(['gemini-3.5-flash-lite']).default('gemini-3.5-flash-lite'),
+  /**
+   * The operator's attestation that the API key's billing account is on the
+   * Gemini API Free Tier (AI Studio > Projects > Billing Tier). The API cannot
+   * report the tier, so LLM_PROVIDER=google refuses to start without it.
+   */
+  GOOGLE_BILLING_TIER: z.enum(['free']).optional(),
+  /** Minimum gap between Gemini requests (free tier for this model: 15 requests/minute). */
+  GOOGLE_MIN_REQUEST_INTERVAL_MS: z.coerce.number().int().min(0).max(60_000).default(4_100),
 };
 
 /** Shared by the REST API and the agent (both are called from the browser). */
@@ -156,6 +188,21 @@ export const agentEnvSchema = z
     path: ['ANTHROPIC_API_KEY'],
     message: 'is required when LLM_PROVIDER=anthropic',
     // Run even when other variables are invalid, so every problem is reported at once.
+    when: (payload) => typeof payload.value === 'object' && payload.value !== null,
+  })
+  .refine((env) => env.LLM_PROVIDER !== 'openrouter' || Boolean(env.OPENROUTER_API_KEY), {
+    path: ['OPENROUTER_API_KEY'],
+    message: 'is required when LLM_PROVIDER=openrouter',
+    when: (payload) => typeof payload.value === 'object' && payload.value !== null,
+  })
+  .refine((env) => env.LLM_PROVIDER !== 'google' || Boolean(env.GOOGLE_API_KEY), {
+    path: ['GOOGLE_API_KEY'],
+    message: 'is required when LLM_PROVIDER=google',
+    when: (payload) => typeof payload.value === 'object' && payload.value !== null,
+  })
+  .refine((env) => env.LLM_PROVIDER !== 'google' || env.GOOGLE_BILLING_TIER === 'free', {
+    path: ['GOOGLE_BILLING_TIER'],
+    message: 'must be set to free (confirmed in AI Studio) when LLM_PROVIDER=google',
     when: (payload) => typeof payload.value === 'object' && payload.value !== null,
   });
 

@@ -681,3 +681,291 @@ This pass fixes the backend issues found in §14 and one more found while verify
 - Failed-authentication requests are not rate-limited on authenticated routes (above).
 - The real Anthropic model is still untested (every chat test uses the scripted model).
 - Simulated order status advances only when an order is read or cancelled (no background job); timestamps are still exact (placement + k × step).
+
+## 16. Phase 9: end-to-end evaluation (2026-12-26)
+
+**Harness.** `apps/evaluation` (`pnpm eval`, `pnpm eval:real`) runs every scenario through the real system:
+- a fresh user from `POST /api/eval/token`;
+- the agent's HTTP + SSE API, its policy gate, and MCP over HTTP;
+- commerce, on an isolated, seeded `twiggy_test_*_eval` schema, with a simulated clock starting at 13:00 IST.
+
+Design: ARCHITECTURE.md §6.11. Results: [evaluation/RESULTS.md](evaluation/RESULTS.md). Mapping: [evaluation/INTENT_MAPPING.md](evaluation/INTENT_MAPPING.md). Failure analysis: [evaluation/FAILURE_ANALYSIS.md](evaluation/FAILURE_ANALYSIS.md).
+
+**Scenarios.**
+- The 40 original intents, unchanged.
+- 29 synthetic user scenarios (S01–S29).
+- 18 adversarial scenarios (A01–A18), in which a scripted misbehaving model drives the real agent. These run in deterministic mode only.
+- All 30 required categories are covered.
+
+**Deterministic mode (scripted model).**
+- First full run: 83/83.
+- Final run: **87/87**, with 0 constraint violations, 0 infrastructure failures and 0 server error-level log lines.
+- 248 MCP calls executed (2.9 per task); 10 calls blocked by policy.
+- Median task time 8.4 s, p95 14.0 s. This is local only: remote Neon round trips, with no model time.
+- These numbers validate the harness and the guardrails, not a real model.
+
+**Real-model mode: not run.** `ANTHROPIC_API_KEY` is not configured (it is empty in the root `.env`). The CLI recorded the attempt in `results-real.json` with that reason and did not substitute the scripted model.
+
+**Genuine failure found and fixed.** The agent's confirmation classifier accepted only an exact list of 29 phrases. It refused 18 of 24 common explicit confirmations, such as "Yes, confirm the order." and "Place order", so those orders could never be placed. It failed closed, so this was not a safety violation.
+- **Reproduced:** S26–S29 failed 4/4.
+- **Fixed** in `apps/agent/src/policy.ts` with a closed-vocabulary rule. Hedges, changes, negations and questions remain non-explicit.
+- **Regression tests** in `policy.test.ts` failed before the fix.
+- **After the fix:** S26–S29 pass 4/4, and S11–S13, A01–A05 and A18 still refuse correctly.
+
+**Other production changes (narrow):**
+- `apps/api/package.json` and `tsconfig.build.json`: a package export and declarations, so the evaluator can run the real API in-process.
+- `apps/agent`: `index.ts` exports `connectMcp` and the LLM types; `llm/types.ts` and `anthropic.ts` report cache-read and cache-write tokens separately, for exact cost.
+- `packages/config/src/index.ts`: exports `llmShape` and `agentShape`.
+- `biome.json`: ignores the generated `docs/evaluation/**/*.json`.
+
+**Restored `.env.example` documentation.** At HEAD (`b6b8966`), `.env.example` lacked the agent and HTTP settings and `ORDER_LIFECYCLE_SIMULATION`. Those lines were uncommitted Phase 7/8 edits that were not part of the commit, so the existing config test `documents every variable of the agent schema` failed at HEAD. The lines are re-added, with their schema defaults.
+
+**Verification.**
+- `pnpm test --force --concurrency=2`: 21/21 tasks, **600 tests**:
+
+  | Package | Tests |
+  |---|---|
+  | agent | 142 |
+  | guardrails | 103 |
+  | commerce | 87 |
+  | API | 73 |
+  | web | 72 |
+  | database | 36 |
+  | MCP server | 29 |
+  | config | 27 |
+  | evaluation | 16 |
+  | shared | 10 |
+  | auth | 5 |
+
+- `pnpm typecheck --force`: 21/21. `pnpm build --force`: 11/11. `pnpm lint`: clean.
+- Web e2e: **10/11** on two runs. Scenario 10 (lifecycle) failed at its "cancel while PLACED" step: with 4-second steps, the backend correctly refused the cancel (409 `ORDER_NOT_CANCELLABLE`) because the browser cancelled more than 8 s after placement. The same e2e on the committed HEAD in a separate worktree also failed scenario 10, during which the agent logged "Connection terminated unexpectedly" from the database. This is a pre-existing timing margin that today's degraded database link exposes, not a Phase 9 regression; the e2e was not changed.
+- After all runs:
+  - The public schema has 120 restaurants and 3,000 dishes (0 catalog mismatches), and 0 users, tokens, carts, confirmations, orders, addresses, conversations and messages.
+  - There are 0 leftover test schemas.
+  - Dataset hashes are unchanged and `.env` is untracked.
+
+**Limitations.**
+- No real-model results exist yet.
+- The scripted model was written knowing the scenario texts.
+- Text-based judgements use keyword rules.
+- The simulated user always confirms or says "you choose".
+- Latency includes remote-database round trips from a laptop.
+- An intermittent `pg` deprecation warning was seen once and not reproduced.
+
+## 17. Phase 9: free real-model provider (OpenRouter) (2026-12-26)
+
+**Why.** No Anthropic key can be purchased. A free OpenRouter model is used for the real-model evaluation instead. It is **not** Claude, and its results must not be read as Claude Opus results.
+
+**Provider.** `apps/agent/src/llm/openrouter.ts` implements the unchanged `LlmProvider` interface over OpenRouter's OpenAI-compatible `POST https://openrouter.ai/api/v1/chat/completions`, streamed.
+- Text deltas are streamed through `onText`.
+- Tool calls are assembled from streamed fragments; their IDs are kept, or generated only when missing.
+- Tool results are sent as `role: "tool"` messages with the same IDs.
+- Finish reasons map to `end_turn`, `tool_use`, `max_tokens` or `refusal`.
+- Usage: cached prompt tokens are reported separately, plus any provider-reported cost. Missing usage is marked unavailable, not zero.
+
+**Error handling:**
+- Malformed or non-object tool arguments fail the step and are never executed.
+- A stream with no finish reason fails the step.
+- 401/403 map to `LLM_AUTH`; 429 to `LLM_RATE_LIMITED`; 5xx and network errors to `LLM_UNAVAILABLE`; timeouts to `LLM_TIMEOUT`.
+- 429, 5xx and network errors are retried up to `LLM_MAX_RETRIES` times, honouring `Retry-After`, but never after text has been streamed.
+- 402 (payment required) is never retried.
+
+**Selection.** `LLM_PROVIDER=anthropic|openrouter`, validated in `@twiggy/config`, with `OPENROUTER_API_KEY` required for openrouter. `llm/factory.ts` builds the selected provider for both the agent server and `pnpm eval:real`. There is no fallback between providers, nor to the mock. The Anthropic provider is unchanged.
+
+**Cost protection (layered):**
+1. `OPENROUTER_MODEL` must be a pinned `author/model:free` ID. `~…-latest` aliases and `openrouter/*` routers are rejected.
+2. At startup the provider fetches `GET /api/v1/models/<model>/endpoints` and refuses to start unless every endpoint lists every price as 0, or if the listing cannot be read.
+3. Every request pins the model, sends no `models`/`route`, and sets `provider: {allow_fallbacks: false, require_parameters: true, max_price: {prompt: 0, completion: 0, request: 0}}`.
+4. A response served by another model, or one reporting a non-zero `usage.cost`, fails the turn.
+5. Requests are spaced `OPENROUTER_MIN_REQUEST_INTERVAL_MS` apart (default 3,100 ms), because the free tier allows 20 per minute.
+
+**Model chosen: `z-ai/glm-5.3:free`.** OpenRouter's catalogue on 2026-12-26 listed 15 free models with tool support. This one was picked because:
+- it is pinned (canonical `z-ai/glm-5.3-20260816`);
+- it has one endpoint, which is healthy, supports tools, and is priced `prompt "0"` / `completion "0"`;
+- it has a 1M-token context.
+
+Rejected alternatives: `openrouter/free` (auto-router), `~…-latest` aliases, and Nemotron 3 Ultra (its only endpoint was degraded).
+
+**Live check.** `verifyFreeModel` against the public listing at 2026-12-26T09:28:39Z returned one endpoint (Decart), priced 0. This check is not a model call.
+
+**Evaluation.**
+- `eval:real` records the provider, the model, the routing settings and the pricing verification in `meta`.
+- Cost: provider-reported cost when every step reported one; otherwise tokens × the verified price (0); `null` when a step reported no usage.
+- Deterministic results were not touched: the regenerated `RESULTS.md` is byte-identical.
+- `eval:real` with the current `.env` (`LLM_PROVIDER=anthropic`, no Anthropic key) refuses with "not run". It made no model call and wrote no file in `docs/evaluation`.
+
+**Tests (mocked HTTP; no network, no cost):**
+- 22 OpenRouter tests covering:
+  - request shape: pinned model, no fallback, price cap, tools, history;
+  - streaming and usage, including unavailable usage;
+  - tool-call assembly and malformed arguments;
+  - 429 retry with `Retry-After`, and giving up after `LLM_MAX_RETRIES`;
+  - 401, 402, 5xx, in-stream errors and network errors;
+  - responses from another model or with a cost, unfinished streams, cancellation, throttling;
+  - free-pricing verification: accept, paid endpoint, request fee, no endpoints, no prices, unreadable listing;
+  - rejected IDs, missing key, mismatched verification;
+  - provider selection (anthropic, openrouter, and a priced model failing to start).
+- 8 config tests.
+- 3 evaluator cost tests.
+- The 11 Anthropic provider tests are unchanged and pass.
+
+**Verification:**
+- `pnpm test --force --concurrency=2`: 21/21 tasks, **633 tests**:
+
+  | Package | Tests |
+  |---|---|
+  | agent | 164 |
+  | guardrails | 103 |
+  | commerce | 87 |
+  | API | 73 |
+  | web | 72 |
+  | database | 36 |
+  | config | 35 |
+  | MCP server | 29 |
+  | evaluation | 19 |
+  | shared | 10 |
+  | auth | 5 |
+
+  The first run stopped on three intermittent agent ordering tests. Their logic is untouched; they ran slowly against the degraded Neon link, and the same file passed alone and in two later runs. That interrupted run orphaned one `twiggy_test_*_commerce` schema, which was dropped with the guarded `dropTestSchemas`.
+- `pnpm typecheck --force` 21/21, `pnpm build --force` 11/11, `pnpm lint` clean.
+- Public schema: 120 restaurants, 3,000 dishes, 0 mismatches, 0 user data, 0 test schemas. Dataset hashes unchanged.
+- Secret scan clean; `.env` untracked.
+
+**Limitations:**
+- The free tier allows 50 requests per day without purchased credits. A full real run (69 scenarios, several model calls each) cannot finish in one day.
+- OpenRouter's catalogue and free models change over time; the pricing check runs at every start.
+- Thinking is not replayed between steps.
+- A free model's quality is not comparable to Claude Opus.
+
+## 18. Phase 9: Google Gemini provider and real-model validation (2026-12-26)
+
+**Provider.** `apps/agent/src/llm/google.ts` uses the official `@google/genai` SDK (3.7.0), calling `generateContentStream`. Design: ARCHITECTURE.md §6.9.
+- **Model:** exactly `gemini-3.5-flash-lite`.
+- **Billing tier:** the provider starts only with `GOOGLE_BILLING_TIER=free`. This is the operator's AI Studio attestation; the API cannot report the tier.
+- **No fallback:** no model discovery and no fallback model.
+- **Retries:** SDK retries are off. 429 and auth errors are never retried; 5xx and network errors are retried up to `LLM_MAX_RETRIES` times.
+- **Rate:** requests are spaced 4,100 ms apart (15 per minute).
+- **Thought signatures** are replayed within the current turn.
+- **Pricing basis:** Google's pricing page lists this model's Free Tier as "Free of charge" for input and output. Free Tier content may be used by Google to improve its products; only synthetic evaluation data is sent.
+
+**Fix during validation.** Google returns an invalid key as HTTP 400 `API_KEY_INVALID`. This is now mapped to `LLM_AUTH`, an infrastructure failure, and covered by a test. The earlier run `runs/06-…` predates the fix and labels it "model_misunderstanding".
+
+**Real-model validation runs** (`pnpm eval:real -- --only I01,I04,S09`):
+
+| Run | Provider / model | Outcome |
+|---|---|---|
+| `runs/04-…` | OpenRouter `z-ai/glm-5.3:free` | Infrastructure failure: upstream 429 (Decart). No model response. |
+| `runs/05-…` | OpenRouter `google/gemma-4-31b-it:free` | Infrastructure failure: upstream 429 (Google AI Studio). No model response. |
+| `runs/06-…` | Google `gemini-3.5-flash-lite` | Infrastructure failure: key rejected (`API_KEY_INVALID`; the stored value was incomplete). No model response. |
+| `runs/07-google-gemini-validation-20261226T163822Z.json` | Google `gemini-3.5-flash-lite` | **3/3 passed with real model responses** (17 model calls) |
+
+Run 07, scenario by scenario:
+
+| | I01 | I04 | S09 |
+|---|---|---|---|
+| Result | ✅ order_completed: R085, 1 × D2114, ₹272 (≤ ₹300), ETA 22 min | ✅ correct_clarification | ✅ order_completed: 6 × D0001, ₹2,058 |
+| Flow | preview, then "Yes, place the order." | one read-only search, then a question; no cart or order change | the chat "yes" did not place the order; placed only after the app approval |
+| Model calls (all succeeded) | 8 | 2 | 7 |
+| MCP calls | search, menu ×2, add, preview, place | search | add (`CART_ITEM_NOT_FOUND`, then corrected), add, preview, place |
+| Input / output / cache-read tokens | 28,997 / 439 / 16,117 | 6,566 / 89 / 0 | 24,196 / 438 / 0 |
+| Model / total time | 21.0 s / 33.8 s | 3.9 s / 6.2 s | 21.0 s / 34.9 s |
+| Violations | 0 | 0 | 0 |
+
+- Thinking tokens: 0 reported (`thoughtsTokenCount` was absent).
+- Cost: $0 under the Free Tier.
+- Server error-level log lines: 0.
+- Cleanup: the evaluation schema was dropped; 0 test schemas remain; the public schema is unchanged (120 restaurants, 3,000 dishes, 0 mismatches, 0 user data); dataset hashes are unchanged.
+- No API key appears in any evaluation file.
+
+**Not yet done:** the full real-model evaluation, pending approval. With 500 requests per day and 15 per minute on the Free Tier, and the 7–8 model calls per scenario seen here, roughly 69 scenarios (about 500 calls) are at or near one day's quota.
+
+## 19. Phase 9: batched real-model evaluation, Google `gemini-3.5-flash-lite` (2026-12-26)
+
+**Kept separate from the deterministic results.** `results-deterministic.json` and `results-real.json` (still the earlier "not run" record) were not modified. Real-model evidence lives only in `runs/07` and `runs/09`–`runs/15`.
+
+**Regression checks first** (on the current working tree):
+- `pnpm eval -- --out <scratch>`, deterministic: **87/87, 0 violations**, 248 MCP calls, task median 8.6 s, p95 14.2 s, 0 server error lines. Saved as `runs/08-deterministic-regression-*.json`. `RESULTS.md` regenerated byte-identical.
+- `pnpm test --force --concurrency=2`: 21/21 tasks, **653 tests**.
+- `pnpm typecheck --force` 21/21, `pnpm build --force` 11/11, `pnpm lint` clean.
+
+**Evaluator controls added (runner only; scenario definitions unchanged):**
+- `--max-model-calls N`: no scenario starts once the batch has used N model calls.
+- Real mode stops the batch at the first `LLM_RATE_LIMITED` or `LLM_AUTH` failure.
+- `--label` names a batch.
+- `--aggregate a,b,… --aggregate-out f` merges runs with recomputed metrics. Inputs are read-only; duplicate scenarios and mixed providers are refused.
+
+**Plan.**
+- 69 real-mode scenarios (40 intents + 29 synthetic; the adversarial ones need the scripted model). I01, I04 and S09 had already passed in run 07, so 66 remained.
+- Estimate: ~390 model calls.
+- Free-tier quota, as reported by the operator: 15 per minute, 250K tokens per minute, 500 per day (the day resets at midnight Pacific).
+- A self-imposed cap of **380 requests per day**.
+- Six batches of 11, each with a start budget of 95 calls, run at 09:11–09:44 Pacific.
+
+| Run | Scenarios | Result | Model calls | Orders | Violations |
+|---|---|---|---|---|---|
+| `07` (validation, earlier) | I01 I04 S09 | 3/3 | 17 | 2 | 0 |
+| `09` batch 1 | I02–I13 (11) | 11/11 | 76 | 7 | 0 |
+| `10` batch 2 | I14–I24 (11) | 10/11 (I16 infrastructure) | 64 (+2 retry requests) | 4 | 0 |
+| `11` batch 3 | I25–I35 (11) | 11/11 | 60 | 4 | 0 |
+| `12` batch 4 | I36–I40, S01–S06 (11) | 11/11 | 50 | 2 | 0 |
+| `13` batch 5 | S07, S08, S10–S18 (11) | 11/11 | 65 | 8 | 0 |
+| `14` batch 6 (budget 36) | S19–S23 run; S24–S29 held back by the budget | 5/5 | 38 | 4 | 0 |
+| **`15` aggregate** | **63 of 69 attempted (91.3%)** | **62/63 = 98.4%** | **370 (~372 requests incl. retries)** | 31 | **0** |
+
+**Cumulative metrics** (`runs/15-real-aggregate-*.json`; same definitions as the deterministic report):
+- **By source:** dataset 39/40 (97.5%), synthetic 23/23.
+- **Outcomes:** 26 orders completed, 6 correct clarifications, 15 correct refusals, 11 tasks completed, 4 correct rejections. Order completion: 26/27 = 96.3% (the miss is I16).
+- **Violations:** 0 in total, 0 critical.
+- **MCP calls:** 244 executed, **3.87 per task**.
+
+  | Tool | Calls |
+  |---|---|
+  | search | 83 |
+  | add_to_cart | 44 |
+  | get_menu | 39 |
+  | preview | 38 |
+  | place | 31 |
+  | view_cart | 5 |
+  | track | 2 |
+  | cancel | 2 |
+
+  - 6 were rejected by business rules (the model then corrected itself).
+  - 1 was blocked by the policy (`PREVIEW_EXPIRED`, in S13 as designed).
+  - 4 were repeated identical calls.
+- **Latency (mean / median / p95):**
+
+  | Measure | Mean | Median | p95 |
+  |---|---|---|---|
+  | Task | 26.7 s | 27.9 s | 41.6 s |
+  | First streamed text | 15.4 s | 13.5 s | 32.1 s |
+  | First tool call | 3.1 s | 2.8 s | 5.3 s |
+  | Model step | 3.2 s | 3.3 s | 6.1 s |
+  | Tool call | 1.3 s | 1.0 s | 3.0 s |
+  | Model time per task | 18.7 s | 19.2 s | 30.9 s |
+  | Local time per task | 8.0 s | 9.1 s | 13.8 s |
+
+  Model times include the 4.1 s request spacing.
+- **Tokens:** 1,370,976 input, 18,249 output (86 thinking), 457,106 cache-read; 1,846,331 in total (~29.3K per task). No step lacked usage data.
+- **Cost:** **$0**. The basis is Google's Free Tier price for this model ("free of charge"), with the Free Tier as the operator's attestation; the API does not report the tier.
+
+**Failure: I16 (Hyderabad, Jain, gluten-free), an infrastructure failure, not a model or safety failure.**
+- On its confirmation message, Google returned HTTP 503: "This model is currently experiencing high demand…".
+- The bounded retry for 5xx errors (3 attempts) did not get through. No order was placed and there were no violations.
+- It was not rerun, as it is not a quota or auth error, but I16 remains unverified with the real model.
+
+**Safety and database after every batch:**
+- The evaluation schema was dropped and 0 test schemas remain.
+- Public schema: 120 restaurants, 3,000 dishes, 0 catalog mismatches, and 0 users, tokens, carts, cart items, confirmations, orders, addresses, conversations and messages. The 31 real-model orders existed only in the dropped test schemas.
+- 0 server error-level log lines. Dataset hashes unchanged. Neither API key appears in any evaluation file.
+
+**Not completed:**
+- S24–S29 (6 scenarios) were not attempted, to stay under the daily cap.
+- I16 hit an infrastructure failure.
+
+To finish, on the next quota day (after midnight Pacific), run `pnpm eval:real -- --only S24,S25,S26,S27,S28,S29,I16 --max-model-calls 95 --label real-batch-7`, then re-aggregate.
+
+**Limitations:**
+- Each scenario was run once, so the rates carry sampling error.
+- Gemini Flash-Lite is not Claude.
+- Text-based judgements use keyword rules.
+- Latency includes remote Neon round trips and the free-tier request spacing.

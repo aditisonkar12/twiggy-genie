@@ -1,7 +1,8 @@
 import { agentEnvSchema, EnvValidationError, loadRootEnvFile, parseEnv } from '@twiggy/config';
 import { disconnectPrismaClient, getPrismaClient } from '@twiggy/database';
 import { buildApp, SERVICE_NAME } from './app.js';
-import { createAnthropicProvider } from './llm/anthropic.js';
+import { createConfiguredProvider } from './llm/factory.js';
+import type { LlmProvider } from './llm/types.js';
 
 loadRootEnvFile();
 
@@ -18,17 +19,16 @@ function loadEnv() {
 }
 
 const env = loadEnv();
-// The schema guarantees ANTHROPIC_API_KEY when LLM_PROVIDER=anthropic. It is
-// passed to the SDK only and never logged.
-const provider = createAnthropicProvider({
-  apiKey: env.ANTHROPIC_API_KEY ?? '',
-  model: env.LLM_MODEL,
-  maxTokens: env.LLM_MAX_TOKENS,
-  effort: env.LLM_EFFORT,
-  timeoutMs: env.LLM_TIMEOUT_MS,
-  maxRetries: env.LLM_MAX_RETRIES,
-  refusalFallback: env.LLM_REFUSAL_FALLBACK,
-});
+// The schema guarantees the selected provider's key. It is passed to the
+// provider only and never logged. OpenRouter starts only after its model's
+// free pricing is verified; there is no fallback to another provider.
+let provider: LlmProvider;
+try {
+  provider = (await createConfiguredProvider(env)).provider;
+} catch (error) {
+  console.error(`agent: ${error instanceof Error ? error.message : 'provider setup failed'}`);
+  process.exit(1);
+}
 
 const app = buildApp({
   prisma: getPrismaClient(),

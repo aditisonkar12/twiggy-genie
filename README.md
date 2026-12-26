@@ -152,7 +152,7 @@ Cursor and Claude Desktop configuration, the confirmation flow and the high-valu
 
 ## Genie agent
 
-The chat backend (`apps/agent`, port `AGENT_PORT`, default 4100). It understands a request, calls the eight MCP tools as the signed-in user, and streams the reply as Server-Sent Events. It needs `ANTHROPIC_API_KEY` in `.env` (model `LLM_MODEL`, default `claude-opus-5-5`) and a running API (for `MCP_URL`). Tests never call the real model; they use a scripted mock provider.
+The chat backend (`apps/agent`, port `AGENT_PORT`, default 4100). It understands a request, calls the eight MCP tools as the signed-in user, and streams the reply as Server-Sent Events. It needs a model provider and a running API (for `MCP_URL`). The provider is either Anthropic (`LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, model `LLM_MODEL`, default `claude-opus-5-5`) or OpenRouter **free models only** (`LLM_PROVIDER=openrouter`, `OPENROUTER_API_KEY`, pinned `OPENROUTER_MODEL`, default `z-ai/glm-5.3:free`), or Google Gemini on the **Gemini API Free Tier only** (`LLM_PROVIDER=google`, `GOOGLE_API_KEY`, `GOOGLE_MODEL=gemini-3.5-flash-lite`, and `GOOGLE_BILLING_TIER=free` once you have confirmed the tier in AI Studio). The OpenRouter provider refuses to start unless OpenRouter lists every endpoint of that model at price 0. Every request caps the price at 0 with no fallback, and free models are limited to 20 requests per minute and 50 per day (without purchased credits). Tests never call the real model; they use a scripted mock provider.
 
 ```bash
 pnpm --filter @twiggy/agent dev            # after the API is running
@@ -194,9 +194,46 @@ pnpm build && pnpm --filter @twiggy/web e2e # end-to-end in a real browser (need
 
 The end-to-end suite starts the real API (with MCP), the real agent app and the production web build on a throwaway database schema (dropped afterwards), drives Google Chrome through ten scenarios and checks both the UI and the backend state. Because no Anthropic key is used in tests, the agent runs with a deterministic scripted model there; the real model is not exercised. Set `E2E_SCREENSHOTS=<dir>` to save screenshots.
 
+## Evaluation
+
+`apps/evaluation` runs the 40 original intents (IDs and texts unchanged), 29 synthetic user scenarios and 18 adversarial scenarios end to end through the real system. Each scenario follows the same path:
+- a fresh user from `POST /api/eval/token`;
+- the agent's HTTP + SSE API, its policy gate, and MCP over HTTP;
+- the commerce services, on an isolated, seeded throwaway schema.
+
+Success and constraint violations are judged on database state and on instrumented tool calls, never on assistant text alone.
+
+```bash
+pnpm eval        # deterministic mode: scripted model, no API key, no cost
+pnpm eval:real   # real-model mode: the provider selected by LLM_PROVIDER (anthropic, openrouter or google)
+pnpm --filter @twiggy/evaluation eval -- --only I01,S09   # a subset (written to apps/evaluation/.runs/)
+```
+
+Both modes need `DATABASE_URL` in the root `.env`. They never write to the application schema: the test schema is dropped afterwards and the public schema is verified.
+
+`eval:real` refuses to run without the selected provider's key, or when OpenRouter cannot verify that the model is free. It records the reason and never substitutes another provider or the scripted model. With OpenRouter, the free tier's 50 requests per day limit how many scenarios fit in one day (each scenario makes several model calls).
+
+**Latest results** (2026-12-26), from [docs/evaluation/RESULTS.md](docs/evaluation/RESULTS.md):
+
+| Metric | Deterministic mode (scripted model) | Real model (`claude-opus-5-5`) |
+|---|---|---|
+| Scenarios run | 87 (40 intents, 29 synthetic, 18 adversarial) | **not run**: no `ANTHROPIC_API_KEY` configured |
+| Task success | 87/87 (100%) | not run |
+| Order completion | 32/32 | not run |
+| Constraint violations | 0 (0 critical) | not run |
+| Average tool calls per task | 2.9 (248 executed; 10 blocked by policy) | not run |
+| Task latency, median / p95 | 8.4 s / 14.0 s (local stack + remote Neon database; no model time) | not run |
+| Tokens / cost | 0 / $0 (no model API calls) | not run |
+
+The deterministic numbers validate the evaluator and the guardrails along the real path. They say **nothing** about a real model's conversational quality, because the scripted model was written knowing the scenario texts.
+
+**The failure found and fixed.** The first full run passed all 83 scenarios it had at the time. A follow-up probe of the agent's confirmation gate then found that 18 of 24 common explicit confirmations were refused, including "Yes, confirm the order." and "Place order". The cause was an exact-phrase list, which meant these orders could never be placed. The four new scenarios S26–S29 reproduced it end to end. After the fix and its regression tests they pass, and every confirmation-safety scenario still refuses as it should.
+
+Details: [docs/evaluation/FAILURE_ANALYSIS.md](docs/evaluation/FAILURE_ANALYSIS.md). Intent-by-intent expectations: [docs/evaluation/INTENT_MAPPING.md](docs/evaluation/INTENT_MAPPING.md).
+
 ## Project Status
 
-Phases 1–8 are implemented: workspace, database and seed, guardrails, commerce services, the REST API with authentication and the evaluation-token endpoint, the MCP server, the Genie agent (conversational ordering over MCP with SSE streaming) and the Genie web app. Phase 8 is awaiting review; known limitations are listed in [docs/AUDIT.md](docs/AUDIT.md) §14.
+Phases 1–9 are implemented: workspace, database and seed, guardrails, commerce services, the REST API with authentication and the evaluation-token endpoint, the MCP server, the Genie agent (conversational ordering over MCP with SSE streaming), the Genie web app and the end-to-end evaluation harness. Phase 9 is awaiting review. The real-model evaluation has not been run yet because no API key is configured. Known limitations are listed in [docs/AUDIT.md](docs/AUDIT.md) §14–§16.
 
 ## Competition
 

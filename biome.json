@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!data/source", "!pnpm-lock.yaml", "!**/*.md"]
+    "includes": ["**", "!data/source", "!pnpm-lock.yaml", "!**/*.md", "!docs/evaluation/**/*.json"]
   },
   "formatter": {
     "enabled": true,

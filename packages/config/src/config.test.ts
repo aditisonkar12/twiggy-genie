@@ -115,6 +115,83 @@ describe('parseEnv', () => {
     expect(env.LLM_MODEL).toBe('claude-opus-5-5');
   });
 
+  it('selects the OpenRouter provider only with its own key and a pinned free model', () => {
+    const base = { DATABASE_URL: VALID_DB, AUTH_SECRET: VALID_SECRET, LLM_PROVIDER: 'openrouter' };
+    expect(() => parseEnv('agent', agentEnvSchema, base)).toThrow(
+      /OPENROUTER_API_KEY: is required when LLM_PROVIDER=openrouter/,
+    );
+    // An Anthropic key does not satisfy the OpenRouter provider (and is not required by it).
+    expect(() => parseEnv('agent', agentEnvSchema, { ...base, ANTHROPIC_API_KEY: 'x' })).toThrow(
+      /OPENROUTER_API_KEY/,
+    );
+    const env = parseEnv('agent', agentEnvSchema, { ...base, OPENROUTER_API_KEY: 'test-key' });
+    expect(env.LLM_PROVIDER).toBe('openrouter');
+    expect(env.OPENROUTER_MODEL).toBe('z-ai/glm-5.3:free');
+    expect(env.OPENROUTER_MIN_REQUEST_INTERVAL_MS).toBe(3_100);
+    expect(() => parseEnv('agent', agentEnvSchema, { ...base, LLM_PROVIDER: 'openai' })).toThrow(
+      /LLM_PROVIDER/,
+    );
+  });
+
+  it('selects the Google provider only with its key, the pinned model and a free-tier attestation', () => {
+    const base = { DATABASE_URL: VALID_DB, AUTH_SECRET: VALID_SECRET, LLM_PROVIDER: 'google' };
+    expect(() => parseEnv('agent', agentEnvSchema, base)).toThrow(/GOOGLE_API_KEY: is required/);
+    expect(() => parseEnv('agent', agentEnvSchema, { ...base, GOOGLE_API_KEY: 'k' })).toThrow(
+      /GOOGLE_BILLING_TIER: must be set to free/,
+    );
+    const env = parseEnv('agent', agentEnvSchema, {
+      ...base,
+      GOOGLE_API_KEY: 'k',
+      GOOGLE_BILLING_TIER: 'free',
+    });
+    expect(env.GOOGLE_MODEL).toBe('gemini-3.5-flash-lite');
+    expect(env.GOOGLE_MIN_REQUEST_INTERVAL_MS).toBe(4_100);
+    for (const model of [
+      'gemini-3.6-flash',
+      'gemini-4-carbon',
+      'gemini-2.5-flash',
+      'gemini-3.5-flash-lite-paid',
+    ]) {
+      expect(() =>
+        parseEnv('agent', agentEnvSchema, {
+          ...base,
+          GOOGLE_API_KEY: 'k',
+          GOOGLE_BILLING_TIER: 'free',
+          GOOGLE_MODEL: model,
+        }),
+      ).toThrow(/GOOGLE_MODEL/);
+    }
+    for (const tier of ['paid', 'tier1', 'FREE ']) {
+      expect(() =>
+        parseEnv('agent', agentEnvSchema, {
+          ...base,
+          GOOGLE_API_KEY: 'k',
+          GOOGLE_BILLING_TIER: tier,
+        }),
+      ).toThrow(/GOOGLE_BILLING_TIER/);
+    }
+  });
+
+  it.each([
+    'z-ai/glm-5.3', // paid variant: no :free suffix
+    'anthropic/claude-opus-5.5',
+    '~z-ai/glm-latest:free', // moving alias
+    'openrouter/free', // OpenRouter's auto router
+    'openrouter/auto',
+    'glm-5.3:free', // no author
+    'z-ai/glm-5.3:free:nitro',
+  ])('rejects OPENROUTER_MODEL=%j (paid, unpinned or malformed)', (model) => {
+    expect(() =>
+      parseEnv('agent', agentEnvSchema, {
+        DATABASE_URL: VALID_DB,
+        AUTH_SECRET: VALID_SECRET,
+        LLM_PROVIDER: 'openrouter',
+        OPENROUTER_API_KEY: 'test-key',
+        OPENROUTER_MODEL: model,
+      }),
+    ).toThrow(/OPENROUTER_MODEL/);
+  });
+
   it('parses agent model and loop settings with safe defaults and bounds', () => {
     const base = {
       DATABASE_URL: VALID_DB,

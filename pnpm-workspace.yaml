@@ -8,11 +8,14 @@ allowBuilds:
   "@prisma/engines": true
   esbuild: true
   prisma: true
+  # Reviewed (Phase 9): its postinstall only prints a version-scheme warning. Not run.
+  protobufjs: false
 
 # Single source of truth for shared dependency versions.
 # Workspace manifests reference these with "catalog:".
 catalog:
   "@anthropic-ai/sdk": 1.18.0
+  "@google/genai": 3.7.0
   "@modelcontextprotocol/sdk": 1.32.2
   "@fastify/cors": 11.4.3
   "@fastify/rate-limit": 11.3.0

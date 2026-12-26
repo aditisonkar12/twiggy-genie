@@ -18,6 +18,7 @@ interface Captured {
 function fakeClient(
   result: { content: unknown[]; stop_reason: string } | Error,
   texts: string[] = [],
+  usage: Record<string, number> = { input_tokens: 10, output_tokens: 5 },
 ) {
   const captured: Captured[] = [];
   const client = {
@@ -34,7 +35,7 @@ function fakeClient(
             async finalMessage() {
               if (result instanceof Error) throw result;
               for (const t of texts) for (const h of handlers) h(t);
-              return { ...result, usage: { input_tokens: 10, output_tokens: 5 } };
+              return { ...result, usage };
             },
           };
         },
@@ -127,6 +128,26 @@ describe('anthropic provider', () => {
       parts: [{ type: 'text', text: 'Hello' }],
       stopReason: 'end_turn',
       usage: { inputTokens: 10, outputTokens: 5 },
+    });
+  });
+
+  it('reports cached prompt tokens separately (needed for exact cost accounting)', async () => {
+    const { client } = fakeClient(
+      { content: [{ type: 'text', text: 'Hi' }], stop_reason: 'end_turn' },
+      [],
+      {
+        input_tokens: 120,
+        output_tokens: 40,
+        cache_read_input_tokens: 3000,
+        cache_creation_input_tokens: 500,
+      },
+    );
+    const step = await createAnthropicProvider({ ...options, client }).step(request(), () => {});
+    expect(step.usage).toEqual({
+      inputTokens: 120,
+      outputTokens: 40,
+      cacheReadInputTokens: 3000,
+      cacheCreationInputTokens: 500,
     });
   });
 

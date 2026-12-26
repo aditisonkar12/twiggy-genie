@@ -1,0 +1,58 @@
+{
+  "meta": {
+    "mode": "real",
+    "startedAt": "2026-12-26T08:09:21.898Z",
+    "gitRevision": "b6b8966",
+    "gitDirty": true,
+    "clockStart": "2026-12-26T07:30:00.000Z",
+    "stack": {
+      "confirmationTtlSeconds": 300,
+      "orderStatusStepSeconds": 60,
+      "enforceOpeningHours": true,
+      "deliveryFeePaise": 0,
+      "agent": {
+        "maxToolSteps": 8,
+        "historyTurns": 20,
+        "fullResultTurns": 2
+      }
+    },
+    "dataset": {
+      "fileHashes": {
+        "restaurants.json": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08",
+        "dishes.json": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+        "intents.json": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+        "restaurants.csv": "49dd90a100c5cab710b88e5e828d7276fa050f7d9f3ebf842f0caca1d6814dd8",
+        "dishes.csv": "ed8fe10bc0f576be5444e81fe093d5c9e68ee53c09640669550bb54640b92f95"
+      },
+      "intents": 40
+    },
+    "node": "v24.5.0",
+    "partial": false,
+    "status": "not_run",
+    "reason": "ANTHROPIC_API_KEY is not configured in the server environment (root .env), so the real model could not be called. The deterministic scripted model was NOT substituted.",
+    "finishedAt": "2026-12-26T08:09:21.922Z",
+    "provider": "anthropic",
+    "model": "claude-opus-5-5",
+    "modelConfig": {
+      "effort": "medium",
+      "maxTokens": 16000
+    },
+    "pricing": {
+      "inputPerMTok": 4,
+      "outputPerMTok": 20,
+      "cacheReadPerMTok": 0.2,
+      "cacheWritePerMTok": 5,
+      "source": "Anthropic list price for claude-opus-5-5 (Claude API reference bundled with Claude Code 2.1.327: models.md, prompt-caching.md)",
+      "checkedOn": "2026-12-26"
+    },
+    "cleanup": {
+      "schema": null,
+      "schemaDropped": null,
+      "leftoverTestSchemas": null,
+      "publicCounts": null
+    },
+    "serverErrorLogLines": 0
+  },
+  "summary": null,
+  "scenarios": []
+}

@@ -4,6 +4,12 @@
   "private": true,
   "description": "Fastify REST API: evaluation token, authentication and commerce routes; also serves /mcp.",
   "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/app.d.ts",
+      "default": "./dist/app.js"
+    }
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsx watch --clear-screen=false src/server.ts",

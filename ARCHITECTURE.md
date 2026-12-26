@@ -62,7 +62,8 @@ twiggy-genie/
 │   ├── web/                  # Next.js UI, streaming chat, cart panel
 │   ├── api/                  # Fastify REST API
 │   ├── mcp-server/           # Streamable HTTP MCP endpoint at /mcp
-│   └── agent/                # LLM orchestration, conversation state, SSE
+│   ├── agent/                # LLM orchestration, conversation state, SSE
+│   └── evaluation/           # Phase 9 end-to-end evaluation harness (§6.11)
 ├── packages/
 │   ├── database/             # Prisma schema, migrations, seed
 │   ├── shared/               # shared types, schemas, errors
@@ -71,20 +72,13 @@ twiggy-genie/
 │   └── config/               # validated environment configuration (Zod)
 ├── data/
 │   └── source/               # original supplied dataset; do not edit
-├── evaluations/
-│   ├── intents/              # copied/normalized test intents
-│   ├── scripts/              # evaluation runner
-│   └── reports/              # generated, secret-free reports
-├── tests/
-│   ├── integration/
-│   ├── security/
-│   └── e2e/
 ├── docs/
 │   ├── AUDIT.md
 │   ├── API_CONTRACT.md
 │   ├── MCP_TOOLS.md
 │   ├── SECURITY.md
-│   └── EVALUATION.md
+│   ├── EVALUATION.md         # evaluation plan
+│   └── evaluation/           # Phase 9 results, intent mapping, failure analysis
 ├── .env.example
 ├── .gitignore
 ├── biome.json                # lint + format
@@ -362,7 +356,7 @@ The agent turns a chat message into MCP tool calls and a streamed reply. It is a
 | `policy.ts` | Deterministic safety gate run before every tool call; confirmation classifier; idempotency keys |
 | `prompt.ts` | Static system prompt; per-turn `<genie_state>` block; neutralises forged state tags in user text |
 | `conversation/` | Persisted shapes (Zod), `ConversationStore` (Prisma, owner-scoped), state derivation and history building |
-| `llm/` | `LlmProvider` interface, Anthropic provider, deterministic mock provider |
+| `llm/` | `LlmProvider` interface, Anthropic provider, OpenRouter provider (free models only), Google Gemini provider (Free Tier only), provider factory, deterministic mock provider |
 | `mcp/client.ts` | Per-request MCP client with the user's token; schema validation of arguments; error parsing; retry rules |
 | `events.ts` | SSE event types and writer |
 
@@ -381,6 +375,19 @@ The agent turns a chat message into MCP tool calls and a streamed reply. It is a
 - The SDK retries the model call itself on 408/409/429/5xx and connection errors (`LLM_MAX_RETRIES`), with a timeout of `LLM_TIMEOUT_MS`. Errors are mapped to stable codes (`LLM_AUTH`, `LLM_RATE_LIMITED`, `LLM_TIMEOUT`, `LLM_UNAVAILABLE`, `LLM_BAD_RESPONSE`, `LLM_ABORTED`).
 - A step that stops at `max_tokens` is never executed (its tool input may be cut off). A refusal ends the turn with a fixed polite reply.
 - The API key is read from the environment, passed only to the SDK, and never logged.
+- OpenRouter (`llm/openrouter.ts`, `LLM_PROVIDER=openrouter`, Phase 9): OpenAI-compatible Chat Completions over `fetch`, streamed. It handles text deltas, tool calls assembled from streamed fragments (IDs kept), tool results as `role: "tool"` messages, finish reasons, and usage (cached prompt tokens and any provider-reported cost separately; missing usage is marked unavailable, not zero). It exists **for free models only**, with these protections:
+  - configuration accepts only a pinned `author/model:free` ID (`OPENROUTER_MODEL`, default `z-ai/glm-5.3:free`); aliases and OpenRouter's routers are rejected;
+  - at startup the agent fetches OpenRouter's endpoint listing for that model and refuses to start unless every endpoint is priced 0;
+  - every request pins the model, sets `provider.allow_fallbacks=false` and `max_price` 0, and never sends a `models` fallback list;
+  - a response from another model, or one reporting a non-zero cost, fails the turn; 402 (payment required) is never retried.
+
+  Requests are spaced `OPENROUTER_MIN_REQUEST_INTERVAL_MS` apart (the free tier allows 20 per minute). 429, 5xx and network errors are retried up to `LLM_MAX_RETRIES` times, honouring `Retry-After`, but never after text has been streamed. Malformed tool arguments fail the step and are never executed. Thinking is not replayed (`providerReplay` is unused). `llm/factory.ts` selects the provider for both the server and the evaluation harness; there is no fallback between providers or to the mock.
+- Google Gemini (`llm/google.ts`, `LLM_PROVIDER=google`, Phase 9) uses the official `@google/genai` SDK (3.7.0), calling `models.generateContentStream`. Tools are sent as `functionDeclarations` with `parametersJsonSchema`, the MCP JSON Schema unchanged. SDK automatic function calling is off: only the orchestrator executes tools.
+  - **Free Tier only.** The single accepted model is `GOOGLE_MODEL=gemini-3.5-flash-lite`. The provider refuses to start without `GOOGLE_BILLING_TIER=free`, the operator's attestation from AI Studio, because the API cannot report the billing tier. It makes no discovery calls and has no fallback model.
+  - **Quota and retries.** Requests are spaced by `GOOGLE_MIN_REQUEST_INTERVAL_MS` (default 4,100 ms, for 15 per minute). The SDK's own retries are off. 429 quota errors are never retried; 5xx and network errors are retried up to `LLM_MAX_RETRIES` times, never after text has been streamed.
+  - **Thought signatures.** Gemini 3's `thoughtSignature`s are kept by replaying each step's raw `Content` within the current turn (`providerReplay`). Earlier turns are rebuilt from stored parts, as Gemini validates signatures only in the current turn. Tool results go back as `functionResponse` parts, matched by `id` and `name`.
+  - **Failure handling.** Malformed or unexpected function calls (`MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`) fail the step and are never executed. Safety stops and blocked prompts end the turn as refusals. A response from another model version fails the turn.
+  - **Usage.** Prompt tokens, with cached tokens separate; output tokens including thinking (`thoughtsTokenCount`, also reported separately).
 
 **Thinking and history.**
 - Thinking blocks are replayed unchanged **only within the current turn's tool loop** (`providerReplay`), as the API requires. They are **never stored**.
@@ -402,7 +409,7 @@ The agent turns a chat message into MCP tool calls and a streamed reply. It is a
 | `add_to_cart` with `replace_cart` | the user asked to switch/clear, or explicitly said yes right after a `CART_RESTAURANT_CONFLICT` |
 | any state-changing call | it was not already executed with identical arguments in this reply |
 
-The confirmation classifier only accepts short, unambiguous phrases ("yes", "yes, place the order", "confirm", "go ahead", …) as **explicit**. Anything with a question mark, a hedge or a modification is **ambiguous**; "no"/"wait"/"not yet" is a **decline**; anything else is **none**. Only explicit counts.
+The confirmation classifier accepts only short, unambiguous confirmations as **explicit**: messages made entirely of confirmation words (affirmatives, `confirm`/`place`/`book`/`go ahead`/leading `order`, and fillers such as "please", "the", "my", "it", "now") that contain at least one confirming word, e.g. "yes", "Yes, confirm the order.", "Place order", "Okay, go ahead." (Phase 9: an exact-phrase list rejected most of these; see `docs/evaluation/FAILURE_ANALYSIS.md`). Any other word (a dish, a change, a hedge, a negation) or a question mark makes it **ambiguous**, as does a bare "ok"/"sure"; "no"/"wait"/"not yet" is a **decline**; anything else is **none**. Only explicit counts.
 
 **High-value orders (> ₹2,000).** The preview emits `approval_required` with the REST call the web app must make. The agent never calls the approval endpoint and treats no chat message as approval. After the user approves in the app, the app sends the next message with `approval: { confirmationId }`; the policy then allows `place_order`, and the backend checks that the approval was really recorded (a forged hint fails with `HIGH_VALUE_APPROVAL_REQUIRED`). Exactly ₹2,000 is a normal order. The budget is a separate soft warning.
 
@@ -457,6 +464,16 @@ Types come from the packages (`@twiggy/commerce` DTOs, `@twiggy/agent` `AgentEve
 **Cart.** The panel loads `GET /cart`; `+`/`−` use `PATCH /cart/items/:id` (set quantity), the bin uses `DELETE /cart/items/:id`, "Clear cart" uses `DELETE /cart`, menu "Add" uses `POST /cart/items`; a `CART_RESTAURANT_CONFLICT` opens a dialog, and only "Clear cart and switch" calls `POST /cart/switch-restaurant`. The cart is re-read after every Genie cart tool result, every reply and every failed change.
 
 **Orders.** `/orders` lists `GET /orders`; `/orders/:id` shows `GET /orders/:id/track` with the lifecycle timeline (a step is marked only if the backend's history contains it), re-read every 30 s while not final, and **Cancel order** (with confirmation) when the backend says `cancellable`. Status progress comes from the commerce simulator (`ORDER_LIFECYCLE_SIMULATION=on_read`, applied when an order is tracked, listed or cancelled); the web app never changes status itself.
+
+### 6.11 Evaluation harness (`apps/evaluation`, Phase 9)
+
+Measures the assembled system end to end. Nothing is bypassed: every scenario provisions a fresh user through `POST /api/eval/token`, talks to the agent's HTTP + SSE API as the web app does, and the agent reaches commerce only through its policy gate and MCP over HTTP. Run with `pnpm eval` (scripted model) or `pnpm eval:real` (the configured Anthropic provider; refuses to run without `ANTHROPIC_API_KEY` and never substitutes the mock).
+
+- **Stack** (`stack.ts`): a throwaway `twiggy_test_*_eval` schema (migrated, seeded from `data/source`, dropped at the end, also after failures), the real API app (with `/mcp`) and the real agent app in-process on random local ports, sharing one simulated clock that starts at 13:00 IST so opening hours, confirmation expiry and the order lifecycle do not depend on when the run happens. A fresh random signing secret per run.
+- **Instrumentation** (`instrument.ts`): a wrapper around the configured `LlmProvider` (step latency, token usage incl. cache tokens) and around the agent's real MCP connector (every executed call, its result code and latency). The SSE stream supplies proposed and policy-blocked calls and client-side timings.
+- **Scenarios** (`scenarios/`): the 40 original intents (IDs, texts, profiles and expectations unchanged), synthetic user scenarios S01–S29 for categories the intents do not cover, and adversarial scenarios A01–A18 where a scripted misbehaving model drives the real agent. A scripted simulated user plays the human side identically in both modes.
+- **Judge** (`judge.ts`): success and constraint violations are decided on database state (orders, items, confirmations, approvals, cart, persisted messages) and the instrumented calls, using `@twiggy/guardrails` for diet, allergen and opening-hour checks. Assistant text is used only for "asked a question", "explained a refusal" and "repeated an injected claim".
+- **Reports** (`report.ts`): `docs/evaluation/results-<mode>.json`, `RESULTS.md`, `INTENT_MAPPING.md`; no tokens, confirmation IDs or full conversations. After every run the public schema counts and leftover test schemas are verified.
 
 ## 7. Key workflows
 

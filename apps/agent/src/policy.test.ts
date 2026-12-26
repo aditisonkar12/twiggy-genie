@@ -68,7 +68,67 @@ describe('classifyConfirmation', () => {
   });
 });
 
+/*
+ * Regression (Phase 9 evaluation, S26-S29): common, unambiguous confirmations
+ * were classified "ambiguous" because only an exact phrase list counted, so
+ * the agent refused to place an order the user had clearly confirmed.
+ * Anything with a hedge, a negation, a question, a change or any other
+ * content must still NOT count as explicit.
+ */
+describe("classifyConfirmation: unambiguous confirmations in the user's own words", () => {
+  it.each([
+    'Yes, confirm the order.',
+    'Confirm the order',
+    'Confirm order',
+    'Place order',
+    'Yes, place my order.',
+    'Yes please place my order',
+    'Yes, go ahead and order it.',
+    'Go ahead and order',
+    'Yes, order it.',
+    'Order it please',
+    'Yes, that looks good, place it.',
+    'Ok, confirm.',
+    'Okay, go ahead.',
+    'Yes, I confirm the order.',
+    'Please confirm my order.',
+    'Yes, book it.',
+    'Yes place it now',
+  ])('%j -> explicit', (text) => {
+    expect(classifyConfirmation(text)).toBe('explicit');
+  });
+
+  it.each([
+    ['yes, but change the quantity to two', 'ambiguous'],
+    ['yes and add raita', 'ambiguous'],
+    ["yes don't place it", 'ambiguous'],
+    ['yes please cancel it', 'ambiguous'],
+    ['place it later', 'ambiguous'],
+    ['confirm the order with extra raita', 'ambiguous'],
+    ['place order for biryani', 'ambiguous'],
+    ['Can you place it?', 'ambiguous'],
+    ['looks good', 'none'],
+    ['my order', 'none'],
+    ['Don’t place it', 'decline'],
+    ['sure', 'ambiguous'],
+    ['okay', 'ambiguous'],
+    ['yes maybe', 'ambiguous'],
+    ['No, place it', 'decline'],
+    ["Don't confirm yet", 'decline'],
+  ])('%j -> %s', (text, expected) => {
+    expect(classifyConfirmation(text)).toBe(expected);
+  });
+});
+
 describe('checkToolCall: place_order', () => {
+  it("accepts an unambiguous confirmation in the user's own words (regression)", () => {
+    expect(place(state(), turn('Yes, confirm the order.'))).toMatchObject({ allow: true });
+    expect(place(state(), turn('yes, but change the quantity'))).toMatchObject({
+      allow: false,
+      code: 'CONFIRMATION_NOT_GIVEN',
+    });
+  });
+
   it('allows an explicit confirmation of the latest preview and injects a deterministic idempotency key', () => {
     const decision = place(state(), turn('yes, place the order'));
     expect(decision).toEqual({

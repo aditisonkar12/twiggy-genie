@@ -1,0 +1,30 @@
+{
+  "name": "@twiggy/evaluation",
+  "version": "1.0.0",
+  "private": true,
+  "description": "End-to-end evaluation harness: runs the dataset intents and synthetic scenarios through the real API, MCP server and Genie agent, and reports success, safety, tool, latency and cost metrics.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "eval": "tsx src/cli.ts --mode deterministic",
+    "eval:real": "tsx src/cli.ts --mode real"
+  },
+  "dependencies": {
+    "@twiggy/agent": "workspace:*",
+    "@twiggy/api": "workspace:*",
+    "@twiggy/commerce": "workspace:*",
+    "@twiggy/config": "workspace:*",
+    "@twiggy/database": "workspace:*",
+    "@twiggy/guardrails": "workspace:*",
+    "@twiggy/shared": "workspace:*",
+    "fastify": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
