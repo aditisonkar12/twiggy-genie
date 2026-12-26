@@ -20,3 +20,6 @@ packages/database/src/generated/
 
 # Phase 9: partial evaluation runs (full runs write to docs/evaluation/)
 apps/evaluation/.runs/
+
+# Phase 10: Vercel CLI local build output and project links (never committed)
+.vercel/

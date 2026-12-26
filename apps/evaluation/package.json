@@ -8,15 +8,19 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "eval": "tsx src/cli.ts --mode deterministic",
-    "eval:real": "tsx src/cli.ts --mode real"
+    "eval:real": "tsx src/cli.ts --mode real",
+    "smoke": "tsx src/smoke.ts",
+    "smoke:bundles": "tsx src/smoke-bundles.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "catalog:",
     "@twiggy/agent": "workspace:*",
     "@twiggy/api": "workspace:*",
     "@twiggy/commerce": "workspace:*",
     "@twiggy/config": "workspace:*",
     "@twiggy/database": "workspace:*",
     "@twiggy/guardrails": "workspace:*",
+    "@twiggy/mcp-server": "workspace:*",
     "@twiggy/shared": "workspace:*",
     "fastify": "catalog:",
     "zod": "catalog:"

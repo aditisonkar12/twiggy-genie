@@ -465,6 +465,14 @@ Types come from the packages (`@twiggy/commerce` DTOs, `@twiggy/agent` `AgentEve
 
 **Orders.** `/orders` lists `GET /orders`; `/orders/:id` shows `GET /orders/:id/track` with the lifecycle timeline (a step is marked only if the backend's history contains it), re-read every 30 s while not final, and **Cancel order** (with confirmation) when the backend says `cancellable`. Status progress comes from the commerce simulator (`ORDER_LIFECYCLE_SIMULATION=on_read`, applied when an order is tracked, listed or cancelled); the web app never changes status itself.
 
+### 6.12 Deployment on Vercel (Phase 10, prepared)
+
+The API and agent keep their Fastify apps unchanged. `src/runtime.ts` builds each app from validated configuration and is shared by two entry points:
+- **`src/server.ts`:** listens, for local and long-running hosts.
+- **`src/vercel.ts`:** a Node.js request handler for Vercel. It never listens, builds the app once per function instance, waits for the response and (agent) running turns to finish, and returns a generic 500 on bad configuration.
+
+`api/index.mjs` re-exports the compiled `dist/vercel.js`, and `vercel.json` rewrites every path to it. Vercel's zero-config Fastify preset is not used, because it recompiles TypeScript with non-strict settings that reject this code. Details, environment variables and free-tier limits: `docs/DEPLOYMENT.md`.
+
 ### 6.11 Evaluation harness (`apps/evaluation`, Phase 9)
 
 Measures the assembled system end to end. Nothing is bypassed: every scenario provisions a fresh user through `POST /api/eval/token`, talks to the agent's HTTP + SSE API as the web app does, and the agent reaches commerce only through its policy gate and MCP over HTTP. Run with `pnpm eval` (scripted model) or `pnpm eval:real` (the configured Anthropic provider; refuses to run without `ANTHROPIC_API_KEY` and never substitutes the mock).

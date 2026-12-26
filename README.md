@@ -231,6 +231,14 @@ The deterministic numbers validate the evaluator and the guardrails along the re
 
 Details: [docs/evaluation/FAILURE_ANALYSIS.md](docs/evaluation/FAILURE_ANALYSIS.md). Intent-by-intent expectations: [docs/evaluation/INTENT_MAPPING.md](docs/evaluation/INTENT_MAPPING.md).
 
+## Deployment
+
+Zero-cost deployment design: three Vercel Hobby projects from this monorepo (`apps/web`, `apps/api`, `apps/agent`, region `sin1`), Neon Free Postgres, and the Gemini API Free Tier.
+- The API and agent run as Vercel Node.js functions (`api/index.mjs`, which serves `dist/vercel.js`).
+- Database migrations and seeding run only in the API build, and only for the environment named by `TWIGGY_DB_SETUP_TARGET`.
+
+**Status:** prepared and verified with local `vercel build` and a smoke test of the built function bundles. **Not deployed yet.** The full guide, including environment variables, secret placement, free-tier limits and the testing checklist, is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 ## Project Status
 
 Phases 1–9 are implemented: workspace, database and seed, guardrails, commerce services, the REST API with authentication and the evaluation-token endpoint, the MCP server, the Genie agent (conversational ordering over MCP with SSE streaming), the Genie web app and the end-to-end evaluation harness. Phase 9 is awaiting review. The real-model evaluation has not been run yet because no API key is configured. Known limitations are listed in [docs/AUDIT.md](docs/AUDIT.md) §14–§16.

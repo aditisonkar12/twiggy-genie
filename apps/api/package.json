@@ -4,6 +4,9 @@
   "private": true,
   "description": "Fastify REST API: evaluation token, authentication and commerce routes; also serves /mcp.",
   "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
   "exports": {
     ".": {
       "types": "./dist/app.d.ts",

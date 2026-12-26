@@ -969,3 +969,56 @@ To finish, on the next quota day (after midnight Pacific), run `pnpm eval:real -
 - Gemini Flash-Lite is not Claude.
 - Text-based judgements use keyword rules.
 - Latency includes remote Neon round trips and the free-tier request spacing.
+
+## 20. Phase 10: zero-cost deployment preparation (2026-12-27): prepared, not deployed
+
+**Decisions (approved):**
+- **Hosting:** Vercel Hobby (three projects: `apps/web`, `apps/api`, `apps/agent`, region `sin1`), Neon Free (separate preview and production projects), Gemini Free Tier `gemini-3.5-flash-lite`.
+- **Rate limiting:** option A (per-instance limits + optional Vercel WAF rule).
+- **Opening hours:** stay enforced.
+- **Budget:** $0.
+
+Guide: [DEPLOYMENT.md](DEPLOYMENT.md).
+
+**Finding: Vercel's zero-config Fastify preset cannot build this code.**
+- `vercel build` (CLI 69.1.0, run locally with no account) recompiles `src/server.ts` with its own TypeScript settings. The build failed with `NODE_TYPESCRIPT_ERROR` in `apps/api/src/errors.ts`.
+- `tsc --strictNullChecks false` reproduces exactly that error; our strict build does not have it.
+- **Adaptation (no behaviour change):**
+  - `src/runtime.ts` builds each app from validated configuration and is shared by `src/server.ts` (listens) and the new `src/vercel.ts` (a request handler that never listens).
+  - `api/index.mjs` (plain JS) re-exports the compiled `dist/vercel.js`; `vercel.json` rewrites every path to it.
+  - The handler waits for the response to close and, for the agent, for running turns (`src/inflight.ts`), so a started `place_order` completes after a disconnect.
+  - Configuration errors are matched by name and answer a generic 500, logging variable names only.
+- Also found by the local build: without an explicit framework, Vercel treats a custom-build project as static and requires `public/`. Each backend therefore sets `framework: null` with a placeholder `public/`.
+
+**Other changes:**
+- `vercel.json` ×3: install, turbo-filtered build, region, 300 s.
+- `engines.node: 24.x` in the three apps.
+- `export const maxDuration = 300` / `runtime = 'nodejs'` on the BFF agent streaming route.
+- A public `/healthz` web route, excluded from the sign-in redirect.
+- `scripts/vercel-db-setup.mjs`: migrate, seed (upsert only) and verify, in the API build only when `VERCEL_ENV == TWIGGY_DB_SETUP_TARGET`.
+- `.gitignore`: `.vercel/`.
+- `apps/evaluation`: the `smoke` deployment test, the `smoke:bundles` local-bundle runner, and the MCP SDK / `@twiggy/mcp-server` dependencies.
+
+**Verification (executed locally):**
+
+| Check | Result |
+|---|---|
+| `vercel build` (web, API, agent) | OK. API function 12 MB, agent 20 MB, `nodejs24.x`, 300 s; BFF agent route `nodejs24.x`, 300 s. 379 output files scanned: 0 secret values. |
+| Built function bundles, run outside the repo (no `.env`) on a throwaway schema (dropped) | 32/33 with one real Gemini message. The failure was a smoke-test bug, fixed; then 29/29 without the chat message. |
+| MCP on the bundles | 8 tools with schemas **identical** to the repository; all 8 called; 401 without a token or with a forged one; single-use confirmation; > ₹2,000 refused without approval; cross-user `ORDER_NOT_FOUND`/404 |
+| SSE on the bundles | First event at 0.6 s, end at 11.8 s, 10 chunks |
+| CORS and errors on the bundles | Exact-origin CORS; error responses without internals |
+| `pnpm test --force --concurrency=2` | 21/21 tasks, **661 tests** (+8: handler and in-flight tests, the DB-setup guard). The web `/healthz` tests were added afterwards (web 72 → 74, run separately) and were not in this full run. |
+| `pnpm typecheck --force` / `pnpm build --force` / `pnpm lint` | 21/21 / 11/11 / clean (280 files) |
+| Deterministic evaluation (to scratch) | 87/87, 0 violations; evidence files and `RESULTS.md` unchanged |
+| Web e2e | 11/11 scenarios, 102 checks. Scenario 10 passed this time. |
+| Secrets | Committable files contain no real secret values; `.env` untracked; nothing staged |
+
+**Not yet verified (needs the authorized preview):**
+- streaming through Vercel's network and the web BFF;
+- disconnect behaviour on Vercel;
+- the Vercel monorepo install with pnpm 12.30.1 via Corepack;
+- cold starts;
+- the WAF rule.
+
+Preview Deployment Protection must be disabled for the server-to-server calls to work.

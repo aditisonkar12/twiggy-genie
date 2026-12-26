@@ -4,6 +4,9 @@
   "private": true,
   "description": "Genie web application (Next.js): streaming chat, tool traces, cart, preview and tracking.",
   "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "dev": "next dev --port 3000",
     "build": "next build",

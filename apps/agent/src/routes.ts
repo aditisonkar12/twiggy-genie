@@ -4,6 +4,7 @@ import { type AgentDeps, runTurn } from './agent.js';
 import type { StoredMessage } from './conversation/messages.js';
 import { deriveState } from './conversation/state.js';
 import { SseWriter } from './events.js';
+import { trackTurn } from './inflight.js';
 
 /*
  * Agent HTTP routes (docs/API_CONTRACT.md §9). Every route here runs behind
@@ -184,35 +185,39 @@ export function registerConversationRoutes(app: FastifyInstance, deps: AgentDeps
         if (typeof v === 'string') inherited[k] = v;
       writer.open({ ...inherited, 'x-request-id': request.id });
 
-      try {
-        const status = await runTurn(deps, {
-          conversationId: id,
-          token,
-          text: body.data.message,
-          clientMessageId: body.data.clientMessageId,
-          ...(body.data.approval
-            ? { approvalConfirmationId: body.data.approval.confirmationId }
-            : {}),
-          signal: controller.signal,
-          emit: (event) => writer.send(event),
-        });
-        request.log.info({ conversationId: id, status }, 'turn finished');
-      } catch (error) {
-        // Persistence failures before/around the turn: report on the open stream.
-        request.log.error(
-          { err: error instanceof Error ? error.message : 'unknown' },
-          'turn crashed',
-        );
-        writer.send({
-          type: 'error',
-          code: 'INTERNAL_ERROR',
-          message: 'Something went wrong. Please try again.',
-        });
-        writer.send({ type: 'message_end', turnId: '', status: 'failed' });
-      } finally {
-        busy.delete(id);
-        writer.end();
-      }
+      await trackTurn(
+        (async () => {
+          try {
+            const status = await runTurn(deps, {
+              conversationId: id,
+              token,
+              text: body.data.message,
+              clientMessageId: body.data.clientMessageId,
+              ...(body.data.approval
+                ? { approvalConfirmationId: body.data.approval.confirmationId }
+                : {}),
+              signal: controller.signal,
+              emit: (event) => writer.send(event),
+            });
+            request.log.info({ conversationId: id, status }, 'turn finished');
+          } catch (error) {
+            // Persistence failures before/around the turn: report on the open stream.
+            request.log.error(
+              { err: error instanceof Error ? error.message : 'unknown' },
+              'turn crashed',
+            );
+            writer.send({
+              type: 'error',
+              code: 'INTERNAL_ERROR',
+              message: 'Something went wrong. Please try again.',
+            });
+            writer.send({ type: 'message_end', turnId: '', status: 'failed' });
+          } finally {
+            busy.delete(id);
+            writer.end();
+          }
+        })(),
+      );
     },
   );
 }

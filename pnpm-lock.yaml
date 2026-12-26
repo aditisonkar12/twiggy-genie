@@ -391,6 +391,9 @@ importers:
 
   apps/evaluation:
     dependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: 'catalog:'
+        version: 1.32.2(zod@4.6.7)
       '@twiggy/agent':
         specifier: workspace:*
         version: link:../agent
@@ -409,6 +412,9 @@ importers:
       '@twiggy/guardrails':
         specifier: workspace:*
         version: link:../../packages/guardrails
+      '@twiggy/mcp-server':
+        specifier: workspace:*
+        version: link:../mcp-server
       '@twiggy/shared':
         specifier: workspace:*
         version: link:../../packages/shared

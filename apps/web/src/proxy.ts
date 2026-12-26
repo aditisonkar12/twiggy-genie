@@ -23,5 +23,5 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   // Everything except the BFF routes (they answer 401 themselves) and static assets.
-  matcher: ['/((?!bff/|_next/|favicon.ico|.*\\.(?:svg|png|jpg|ico|css|js)$).*)'],
+  matcher: ['/((?!bff/|_next/|healthz$|favicon.ico|.*\\.(?:svg|png|jpg|ico|css|js)$).*)'],
 };
