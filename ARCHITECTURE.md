@@ -1,6 +1,7 @@
 # Twiggy Genie --- Architecture Specification
 
-**Status:** Implementation baseline\
+**Status:** implemented and deployed to production (2026-12-27)\
+**Production:** web `https://twiggy-web-xi.vercel.app`, API and MCP `https://twiggy-api-nu.vercel.app`, agent `https://twiggy-agent-blush.vercel.app`\
 **Repository:** `https://github.com/aditisonkar12/twiggy-genie`\
 **Dataset source:** `data/source/` (preserve original files unchanged)
 
@@ -8,8 +9,8 @@
 
 Build a secure, multi-user food-ordering assistant with a real commerce
 backend, a remote MCP server, and a streaming Genie web experience. The
-same backend rules must apply whether an order is initiated from Genie,
-Claude Desktop, Cursor, or MCP Inspector.
+same backend rules must apply whether an order is initiated from Genie
+or from another MCP client such as MCP Inspector.
 
 The LLM is an intent interpreter and conversational interface, not an
 authorization or policy enforcement layer. All prices, dietary
@@ -24,35 +25,223 @@ validity, and order transitions are enforced by trusted server code.
 -   `apps/mcp-server`: official TypeScript MCP SDK, Streamable HTTP
     transport.
 -   `apps/agent`: provider-independent agent orchestration and
-    streaming.
--   PostgreSQL + Prisma.
+    streaming. Production uses Google Gemini (`gemini-3.5-flash-lite`,
+    Gemini API Free Tier); Anthropic and free OpenRouter models are
+    supported adapters (§6.9).
+-   PostgreSQL 18 + Prisma 7.
 -   Zod for runtime input/output validation.
--   pnpm workspaces; keep the first implementation simple rather than
-    introducing unnecessary infrastructure.
+-   pnpm workspaces + Turborepo; keep the implementation simple rather
+    than introducing unnecessary infrastructure.
 
-Use a hosted PostgreSQL database for deployment. Deploy the web app
-separately from the long-running API/MCP service if the chosen
-platform's serverless runtime cannot reliably support Streamable HTTP
-and the order simulator.
+Deployment: three Vercel Hobby projects (web, API with MCP, agent) in
+region `sin1`, and a Neon Free PostgreSQL project in Singapore. The
+stateless MCP transport and the on-read order simulator (§3.6) need no
+long-running process, so the API and agent run as Vercel Node.js
+functions (§3.7, §6.12).
 
 ## 3. System context
 
 ``` mermaid
-flowchart LR
-  U[User] --> W[Genie Web]
-  C[Claude / Cursor / MCP Inspector] --> M[MCP Streamable HTTP]
-  W --> A[Agent Service]
-  A --> M
-  W --> API[Commerce REST API]
-  M --> S[Auth + Tool Adapter]
-  S --> API
-  API --> D[(PostgreSQL)]
-  API --> SIM[Order Lifecycle Simulator]
-  A --> L[LLM Provider]
+flowchart TB
+  U["User (browser)"]
+  EXT["External MCP clients<br/>e.g. MCP Inspector"]
+  GEM["Google Gemini<br/>gemini-3.5-flash-lite"]
+  DB[("PostgreSQL 18<br/>Neon")]
+
+  subgraph WEB["twiggy-web (Next.js 16)"]
+    UI["Next.js frontend<br/>chat, cart, orders, profile"]
+    BFF["Backend-for-Frontend /bff/*<br/>HttpOnly session cookie"]
+  end
+
+  subgraph AGT["twiggy-agent (Fastify)"]
+    AG["Genie agent<br/>orchestrator, SSE stream"]
+    POL["Agent policy gate<br/>confirmation classifier"]
+  end
+
+  subgraph API["twiggy-api (Fastify)"]
+    REST["REST API<br/>/api/auth, /api/eval/token, /api/v1"]
+    MCP["MCP server<br/>Streamable HTTP /mcp"]
+    TOOLS["8 MCP tools<br/>search_restaurants, get_menu<br/>add_to_cart, view_cart<br/>preview_order, place_order<br/>track_order, cancel_order"]
+    COM["Commerce services<br/>cart, preview, approval,<br/>placement, lifecycle simulator"]
+    GR["Guardrails policy engine<br/>diet, allergens, hours,<br/>budget, ₹2,000 rule"]
+    PR["Prisma 7<br/>pg driver adapter"]
+  end
+
+  U --> UI
+  UI --> BFF
+  BFF -->|"bearer token, server side"| REST
+  BFF -->|"bearer token, SSE"| AG
+  AG -->|"every proposed tool call"| POL
+  AG -->|"prompt + 8 tool schemas"| GEM
+  AG -->|"MCP over HTTPS, user's token"| MCP
+  AG -->|"conversation history"| DB
+  EXT -->|"bearer token"| MCP
+  MCP --> TOOLS
+  TOOLS --> COM
+  REST --> COM
+  COM --> GR
+  COM --> PR
+  PR --> DB
 ```
 
 The agent calls the same MCP tools exposed to external clients. Tool
 adapters call domain services; they must not duplicate commerce rules.
+The standalone `apps/mcp-server` serves identical tool definitions; in
+production the API mounts the same endpoint at `/mcp`.
+
+### 3.1 Request and response flow (one ordering conversation)
+
+``` mermaid
+sequenceDiagram
+  actor U as User
+  participant W as Web app (BFF)
+  participant A as Genie agent
+  participant G as Gemini
+  participant M as MCP server
+  participant C as Commerce + guardrails
+  U->>W: "Add 2 Mysore Masala Dosa (D0001)"
+  W->>A: POST /v1/conversations/:id/messages (bearer from cookie)
+  A->>G: history + message + 8 tool schemas
+  G-->>A: tool call add_to_cart
+  A->>A: policy gate, argument validation
+  A->>M: add_to_cart (user's own token)
+  M->>C: addItem(userId from token)
+  C-->>M: cart (diet, allergens, hours, city checked)
+  M-->>A: trusted summary + untrusted-data payload
+  A-->>W: SSE tool_call_start, tool_call_result, text_delta
+  W-->>U: tool row, cart panel refresh, reply
+  U->>W: "Check out"
+  A->>M: preview_order
+  C-->>A: preview + single-use confirmationId (5 min)
+  A-->>W: SSE preview_ready
+  W-->>U: Preview card with "Confirm and place order"
+  U->>W: presses Confirm and place order
+  W->>A: "Yes, place the order."
+  A->>A: explicit confirmation of the pending preview?
+  A->>M: place_order(confirmation_id, idempotency key)
+  M->>C: lock, re-check every rule, consume confirmation
+  C-->>A: order PLACED
+  A-->>W: SSE order_completed
+  W-->>U: Order card, link to tracking
+```
+
+Replies stream as Server-Sent Events from the agent through the BFF.
+Every state-changing step is persisted, so a retry with the same
+`clientMessageId` replays the stored reply instead of running the turn
+twice (§6.9, §6.10).
+
+### 3.2 Authentication and authorization boundaries
+
+| Boundary | Who is trusted | Mechanism |
+|---|---|---|
+| Browser → web | Nobody; the browser holds no token | Session token in an `HttpOnly; Secure; SameSite=Strict` cookie; same-origin `Origin` check on state-changing BFF requests; REST allow-list without preview or placement routes |
+| Web → API / agent | The bearer token from the cookie | Added server side by the BFF; `API_URL` and `AGENT_URL` are server-only settings |
+| Agent → MCP | The user's own bearer token | A fresh MCP client per chat message; the agent has no privileged credential |
+| MCP / REST → commerce | The user ID resolved from the verified token | `@twiggy/auth` (HMAC-hashed opaque tokens, revocation, expiry); no route or tool accepts a user ID |
+| Commerce → database | Server code only | Every query scoped by the authenticated user; prices, totals and eligibility read from the database |
+| Model → anything | Nothing | Model output is only a proposed tool call; the policy gate, schema validation and backend rules decide |
+
+Evaluation tokens (`POST /api/eval/token`) and login sessions are the
+same kind of token and pass the same check (`docs/SECURITY.md` §2).
+
+### 3.3 How the agent invokes MCP tools
+
+1. For each chat message the agent opens an MCP client to `MCP_URL`
+   with the caller's token and requires exactly the eight advertised
+   tools.
+2. The tool schemas are passed to Gemini as function declarations.
+   Gemini returns function calls; the SDK's automatic function calling
+   is off, so only the orchestrator executes tools.
+3. Each proposed call passes a duplicate check, the deterministic
+   policy gate (§6.9) and JSON Schema validation before it is sent.
+4. Results come back as a trusted one-line summary plus an
+   `<untrusted-data>` block, so catalog text (including injected
+   instructions) is data, never instructions.
+5. State-changing tools are never retried automatically; `place_order`
+   always carries an idempotency key derived from the confirmation.
+
+### 3.4 Order preview and explicit confirmation
+
+- `preview_order` re-runs every rule, computes totals in integer paise
+  and returns a `confirmationId` (`tgc_` + 256 random bits, only its
+  HMAC is stored). It is single-use, bound to the user, the cart
+  version and a snapshot of prices, address and restrictions, and
+  expires after `CONFIRMATION_TTL_SECONDS` (300 s).
+- The agent allows `place_order` only for the pending preview, shown
+  in an **earlier** message, and only when the current message is an
+  explicit confirmation ("yes", "Place order", "Yes, confirm the
+  order."). Ambiguous replies ("ok", "sure", anything with a question
+  or a change) do not count.
+- In the web app the **Confirm and place order** button sends that
+  explicit confirmation. Nothing is sent automatically.
+- At placement the commerce service locks the confirmation and the
+  cart, re-checks everything, and consumes the confirmation in the same
+  transaction. A replay, an expired or another user's confirmation, or
+  a cart that changed since the preview is refused.
+
+### 3.5 Separate approval above ₹2,000
+
+A total strictly above ₹2,000 (200,000 paise) sets
+`additional_approval_required` on the confirmation. `place_order` then
+fails with `HIGH_VALUE_APPROVAL_REQUIRED` until the approval is
+recorded on that same confirmation through
+`POST /api/v1/orders/approve-high-value`, which the web app calls only
+after the user presses **Approve and place**. The agent never calls
+the approval endpoint, and no chat message counts as approval. Exactly
+₹2,000 is a normal order. The user's own budget is a separate, soft
+warning. A pure MCP client cannot complete a high-value order by
+design (`docs/MCP_TOOLS.md` §4).
+
+### 3.6 Order status simulation
+
+There is no delivery partner, payment provider or GPS. With
+`ORDER_LIFECYCLE_SIMULATION=on_read` (the default, used in
+production), an order advances one step every
+`ORDER_STATUS_STEP_SECONDS` (60 s) after placement through
+`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`. The
+steps are applied when the order is tracked, listed or cancelled, with
+event timestamps at placement + k × step, so no background job is
+needed. Simulated events are flagged `simulated: true`. Cancellation
+is allowed only while `PLACED` or `ACCEPTED` (with 60 s steps, roughly
+the first two minutes).
+
+### 3.7 Deployment architecture
+
+``` mermaid
+flowchart LR
+  B["Browser"] --> W
+  X["MCP clients"] --> P
+  subgraph V["Vercel Hobby, region sin1"]
+    W["twiggy-web<br/>Next.js + BFF<br/>twiggy-web-xi.vercel.app"]
+    A["twiggy-agent<br/>Node.js function<br/>twiggy-agent-blush.vercel.app"]
+    P["twiggy-api<br/>Node.js function, REST + /mcp<br/>twiggy-api-nu.vercel.app"]
+  end
+  N[("Neon Free, Singapore<br/>production PostgreSQL 18")]
+  G["Gemini API<br/>Free Tier"]
+  W --> P
+  W --> A
+  A -->|"/mcp"| P
+  A --> G
+  P --> N
+  A --> N
+```
+
+- **Three projects from one monorepo**, each built from a clean `git archive`
+  export of an approved commit and released as a staged production deployment,
+  checked at its own URL, then promoted.
+- **Separate environments.** A preview environment has its own
+  deployments, variables and Neon database; production secrets
+  (`DATABASE_URL`, a production-only `AUTH_SECRET`, the Gemini key) are
+  stored as write-only Vercel variables.
+- **Database setup** (migrations, seed, verification against
+  `data/source`) runs only in an explicitly approved production API
+  build.
+- **Free-tier limits** apply: Vercel function duration 300 s; Gemini
+  15 requests per minute and 500 per day, shared by production and
+  preview; rate limits and the per-conversation lock are per function
+  instance.
+
+Procedure, variables and rollback: `docs/DEPLOYMENT.md`.
 
 ## 4. Monorepo layout
 
@@ -422,7 +611,7 @@ A step's assistant record and its tool results are written with one multi-row IN
 
 **Concurrency and cancellation.** One reply at a time per conversation (in-process lock; `409`). A client disconnect aborts the model call; a state-changing MCP call already in flight is not aborted.
 
-**Known limitations.** The busy lock and rate limit are per process (one agent instance assumed). Duplicate detection relies on `clientMessageId` (no database unique constraint, to avoid a migration). Clarification detection is a heuristic (the reply ends with `?`). The confirmation classifier is English-only.
+**Known limitations.** The busy lock and rate limit are per process (one agent instance assumed; on Vercel this means per function instance, see `docs/DEPLOYMENT.md` §10). Duplicate detection relies on `clientMessageId` (no database unique constraint, to avoid a migration). Clarification detection is a heuristic (the reply ends with `?`). The confirmation classifier is English-only.
 
 ### 6.10 Genie web app (`apps/web`, Phase 8)
 
@@ -465,7 +654,7 @@ Types come from the packages (`@twiggy/commerce` DTOs, `@twiggy/agent` `AgentEve
 
 **Orders.** `/orders` lists `GET /orders`; `/orders/:id` shows `GET /orders/:id/track` with the lifecycle timeline (a step is marked only if the backend's history contains it), re-read every 30 s while not final, and **Cancel order** (with confirmation) when the backend says `cancellable`. Status progress comes from the commerce simulator (`ORDER_LIFECYCLE_SIMULATION=on_read`, applied when an order is tracked, listed or cancelled); the web app never changes status itself.
 
-### 6.12 Deployment on Vercel (Phase 10, prepared)
+### 6.12 Deployment on Vercel (Phase 10; deployed to production 2026-12-27)
 
 The API and agent keep their Fastify apps unchanged. `src/runtime.ts` builds each app from validated configuration and is shared by two entry points:
 - **`src/server.ts`:** listens, for local and long-running hosts.
@@ -475,7 +664,7 @@ The API and agent keep their Fastify apps unchanged. `src/runtime.ts` builds eac
 
 ### 6.11 Evaluation harness (`apps/evaluation`, Phase 9)
 
-Measures the assembled system end to end. Nothing is bypassed: every scenario provisions a fresh user through `POST /api/eval/token`, talks to the agent's HTTP + SSE API as the web app does, and the agent reaches commerce only through its policy gate and MCP over HTTP. Run with `pnpm eval` (scripted model) or `pnpm eval:real` (the configured Anthropic provider; refuses to run without `ANTHROPIC_API_KEY` and never substitutes the mock).
+Measures the assembled system end to end. Nothing is bypassed: every scenario provisions a fresh user through `POST /api/eval/token`, talks to the agent's HTTP + SSE API as the web app does, and the agent reaches commerce only through its policy gate and MCP over HTTP. Run with `pnpm eval` (scripted model) or `pnpm eval:real` (the provider selected by `LLM_PROVIDER`: `anthropic`, `openrouter` or `google`; it refuses to run without that provider's key and never substitutes the mock). The recorded real-model run used Google `gemini-3.5-flash-lite` (`docs/AUDIT.md` §19).
 
 - **Stack** (`stack.ts`): a throwaway `twiggy_test_*_eval` schema (migrated, seeded from `data/source`, dropped at the end, also after failures), the real API app (with `/mcp`) and the real agent app in-process on random local ports, sharing one simulated clock that starts at 13:00 IST so opening hours, confirmation expiry and the order lifecycle do not depend on when the run happens. A fresh random signing secret per run.
 - **Instrumentation** (`instrument.ts`): a wrapper around the configured `LlmProvider` (step latency, token usage incl. cache tokens) and around the agent's real MCP connector (every executed call, its result code and latency). The SSE stream supplies proposed and policy-blocked calls and client-side timings.
@@ -518,12 +707,13 @@ Measures the assembled system end to end. Nothing is bypassed: every scenario pr
 
 ### Order simulator
 
-A deterministic background worker or scheduled process advances eligible
-orders through:
-`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`. Record
-every transition in `OrderStatusEvent`. Cancellation is a separate
-guarded transition and must not be permitted after the configured cutoff
-(document the cutoff).
+Orders advance through
+`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, one step
+every `ORDER_STATUS_STEP_SECONDS`, applied on read (when the order is
+tracked, listed or cancelled) rather than by a background worker
+(§3.6). Every transition is recorded in `order_status_events`.
+Cancellation is a separate guarded transition, allowed only while the
+order is `PLACED` or `ACCEPTED`.
 
 ## 8. ETA
 

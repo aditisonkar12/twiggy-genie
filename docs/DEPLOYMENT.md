@@ -1,12 +1,12 @@
 # Twiggy Genie — Zero-Cost Deployment (Vercel Hobby + Neon Free)
 
-> **Status (2026-12-27): PREVIEW deployed and verified. Production infrastructure prepared; production app NOT deployed.**
+> **Status (2026-12-27): PRODUCTION deployed and verified; preview deployed and verified.**
 >
 > - **Preview:** web https://twiggy-genie-preview-web.vercel.app, API https://twiggy-genie-preview-api.vercel.app (`/mcp`, `/api/eval/token`), agent https://twiggy-genie-preview-agent.vercel.app. These are stable aliases on Preview deployments of commit `8f9571a`.
 > - **Preview database:** Neon Free project `twiggy-preview` (aws-ap-southeast-1), migrated, seeded and verified by the API preview build (120 / 3,000, 0 mismatches).
-> - **Production database:** Neon Free project `twiggy-production` (`summer-frost-60653906`, aws-ap-southeast-1, PostgreSQL 18.7) was created and its connection verified. It is **empty**: no migration and no seed yet.
+> - **Production:** web https://twiggy-web-xi.vercel.app, API https://twiggy-api-nu.vercel.app (`/mcp`, `/api/eval/token`), agent https://twiggy-agent-blush.vercel.app. Released 2026-12-27 from commit `082bcff` with the staged procedure in §9.4; production smoke test 33/33.
+> - **Production database:** Neon Free project `twiggy-production` (aws-ap-southeast-1, PostgreSQL 18.7), migrated, seeded and verified by the production API build (120 / 3,000, 0 mismatches).
 > - **Production variables:** set on all three Vercel projects (Production target only, secrets *sensitive*), see §9.2. `TWIGGY_DB_SETUP_TARGET` is deliberately **not** a Production variable; it is passed once to the approved release build (§9.3).
-> - **Production URLs** (`twiggy-web-xi`, `twiggy-api-nu`, `twiggy-agent-blush`.vercel.app) still serve only the static placeholder (§5). No app code has been deployed to production.
 >
 > Steps marked ⏳ still need your explicit authorization; steps marked ✅ were executed.
 
@@ -125,11 +125,11 @@ Opening hours stay enforced (`ENFORCE_OPENING_HOURS` default `true`); all other 
 
 Three **separate** Neon Free projects in one organization, each with its own endpoint and credentials:
 
-| Neon project | ID | Used by | State |
-|---|---|---|---|
-| `twiggy-genie` | `long-brook-48778048` | local development and evaluation | unchanged; never used by Vercel |
-| `twiggy-preview` | `raspy-fire-08909955` | Vercel **Preview** | ✅ migrated, seeded, verified by the preview API build; disposable |
-| `twiggy-production` | `summer-frost-60653906` | Vercel **Production** | ✅ created 2026-12-27 (Free, aws-ap-southeast-1, PG 18.7), connection verified, **empty**. ⏳ migration and seed |
+| Neon project | Used by | State |
+|---|---|---|
+| `twiggy-genie` | local development and evaluation | unchanged; never used by Vercel |
+| `twiggy-preview` | Vercel **Preview** | ✅ migrated, seeded, verified by the preview API build; disposable |
+| `twiggy-production` | Vercel **Production** | ✅ created 2026-12-27 (Free, aws-ap-southeast-1, PG 18.7); migrated, seeded and verified by the production API build on 2026-12-27 (120 / 3,000, 0 mismatches) |
 
 1. ✅ Created with `neonctl projects create` (Free plan, no card), region **AWS Asia Pacific (Singapore)** (`aws-ap-southeast-1`, closest to `sin1`), Postgres 18. Done for `twiggy-preview` and `twiggy-production`.
 2. ✅ The **pooled** connection string (host contains `-pooler`) is stored as the *sensitive* `DATABASE_URL` of the matching Vercel environment. It was fetched in-process with `neonctl connection-string --pooled` and never printed. `DIRECT_DATABASE_URL` is not needed: migrations derive the direct host.
@@ -275,7 +275,7 @@ Set 2026-12-27 through the Vercel API, **target Production only**. Secrets are t
 
 Counts: web 4, api 6, agent 11. **Not set, by design:** `NODE_ENV` (§3), `DIRECT_DATABASE_URL` (derived from the pooled URL), `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`. The CSRF check of the web BFF uses the request host and `APP_URL`; the API and agent allow CORS only from `CORS_ORIGINS`.
 
-### 9.3 Production database setup ⏳ (approval required)
+### 9.3 Production database setup ✅ (executed 2026-12-27)
 
 **How it runs.** The production API build sets up the production database, exactly as the preview build did. `scripts/vercel-db-setup.mjs` runs three steps:
 
@@ -312,7 +312,7 @@ Every other build skips it and logs `[db-setup] skipped`: later production build
 - If the migration succeeded but a later step failed, the database keeps the schema, and the seed transaction leaves either the whole catalog or none of it. Fix the cause and run the same command again: the migration is recorded once and the seed is idempotent.
 - Neon Free keeps a **6-hour** point-in-time restore window (up to 1 GB of change history) and allows **1 manual snapshot**. There are no scheduled backups.
 
-### 9.4 Staged release sequence ⏳ (each step needs approval)
+### 9.4 Staged release sequence ✅ (executed 2026-12-27; each future release needs approval)
 
 Each service is released as a **staged production deployment**: `vercel deploy --prod --skip-domain`. It is a real production build, using the Production variables, but the production domain stays on the current deployment. The build is first tested at its own unique URL, then switched in with `vercel promote`, which moves the domain **without rebuilding**. The production domains (`twiggy-api-nu`, `twiggy-agent-blush`, `twiggy-web-xi`.vercel.app) are project domains, so `--skip-domain` leaves them on the current deployment until the promotion.
 
@@ -324,11 +324,12 @@ Release between **10:00 and 22:30 IST**. Outside the restaurants' opening hours,
 # a clean export of the approved release commit: no .env, no untracked files
 E=$(mktemp -d)/release && mkdir -p "$E"
 git -C "<repository path>" archive <release-commit> | tar -x -C "$E"
-export VERCEL_ORG_ID=team_7W8Ka8T6IRs77f1xxaXfD8nX VERCEL_TELEMETRY_DISABLED=1
-vc() { npx --yes vercel@69.1.0 "$@" --scope aditi-sonkars-projects; }
-API=prj_pgi08033tvrkH1crpLe2LvyGaXZh      # twiggy-api
-AGENT=prj_eu0wr7imO5IZwQuzpAaYfFJjm8UZ    # twiggy-agent
-WEB=prj_m75hSOur54texck1sTompc0PAzHQ      # twiggy-web
+# IDs: Vercel → Project → Settings → General (Project ID), or .vercel/project.json after `vercel link`
+export VERCEL_ORG_ID=<vercel team id> VERCEL_TELEMETRY_DISABLED=1
+vc() { npx --yes vercel@69.1.0 "$@" --scope <vercel team slug>; }
+API=<twiggy-api project id>
+AGENT=<twiggy-agent project id>
+WEB=<twiggy-web project id>
 cd "$E"
 ```
 
@@ -339,7 +340,7 @@ Each project's root directory, framework and Node version come from its project 
 ```bash
 VERCEL_PROJECT_ID=$API vc deploy --prod --skip-domain --yes --logs \
   --build-env TWIGGY_DB_SETUP_TARGET=production
-# prints the staged deployment URL -> U_API=https://twiggy-api-<hash>-aditi-sonkars-projects.vercel.app
+# prints the staged deployment URL -> U_API=https://twiggy-api-<hash>-<team-slug>.vercel.app
 curl -s "$U_API/health"                  # {"status":"ok","service":"api"}
 curl -s -o /dev/null -w '%{http_code}\n' -X POST "$U_API/mcp" -H 'content-type: application/json' -d '{}'   # 401
 ```
@@ -404,8 +405,8 @@ Without a payment method it cannot bill.
 
 **Generated deployment URLs: security considerations.**
 
-- *Unique URLs* (`twiggy-<app>-<hash>-aditi-sonkars-projects.vercel.app`): every deployment, staged or not, is reachable at its own unique URL. Deployment Protection is off, as required for evaluators. A staged build is therefore publicly reachable **before** its promotion, by anyone who knows its URL. It runs the production code against the production database, with the same authentication: everything except `/health`, `/api/eval/token` and `/api/auth/*` needs a valid bearer token. Do not share staged URLs.
-- *The generated production URLs* (`twiggy-<app>-aditi-sonkars-projects.vercel.app`) always point to the **latest production deployment**, including a staged one that is not promoted yet. They are not the published URLs: only the `-nu`, `-blush` and `-xi` domains are used and documented.
+- *Unique URLs* (`twiggy-<app>-<hash>-<team-slug>.vercel.app`): every deployment, staged or not, is reachable at its own unique URL. Deployment Protection is off, as required for evaluators. A staged build is therefore publicly reachable **before** its promotion, by anyone who knows its URL. It runs the production code against the production database, with the same authentication: everything except `/health`, `/api/eval/token` and `/api/auth/*` needs a valid bearer token. Do not share staged URLs.
+- *The generated production URLs* (`twiggy-<app>-<team-slug>.vercel.app`) always point to the **latest production deployment**, including a staged one that is not promoted yet. They are not the published URLs: only the `-nu`, `-blush` and `-xi` domains are used and documented.
 - Old deployments stay reachable at their unique URLs until they are deleted (production retention: 30 days, 10 most recent kept). After a rollback, the bad deployment remains reachable at its unique URL; delete it if it must not be reachable.
 - Preview deployments use only Preview variables and the preview database. Promoting a preview to production would **rebuild** it with Production variables. This procedure never does that; it builds production directly from the release commit.
 

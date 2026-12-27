@@ -205,6 +205,8 @@ Local infrastructure only (the scripted model answers instantly): the agent, MCP
 
 ## Real-model mode
 
+> **Note added 2026-12-27:** the record below is the original Anthropic attempt of 2026-12-26 and is kept unchanged. A later real-model evaluation with Google `gemini-3.5-flash-lite` (Gemini API Free Tier) attempted 63 of 69 eligible scenarios: 62/63 passed, 0 constraint violations, one failure from a Google HTTP 503 (I16), and six scenarios (S24–S29) not attempted to stay within the free daily quota. Its results are in [`docs/AUDIT.md` §19](../AUDIT.md#19-phase-9-batched-real-model-evaluation-google-gemini-35-flash-lite-2026-12-26) and `runs/15-real-aggregate-20261226T174429Z.json`.
+
 **Status: NOT RUN.** ANTHROPIC_API_KEY is not configured in the server environment (root .env), so the real model could not be called. The deterministic scripted model was NOT substituted.
 
 - Attempted: 2026-12-26T08:09:21.898Z

@@ -1,248 +1,223 @@
-# Twiggy Genie 🍔
+# Twiggy Genie
 
-**AI-powered food ordering through MCP.**
+**Order food by talking to an AI assistant that cannot break the rules.**
 
-Twiggy Genie is being developed for India AI Open Round 2. It enables users to discover restaurants, explore menus, manage carts and place food orders using natural-language AI interactions.
+Twiggy Genie is a working, deployed food-ordering product. You tell Genie what you feel like eating; it searches a real catalog of 120 restaurants and 3,000 dishes, builds your cart, shows you an exact order preview, and places the order only after you explicitly confirm it. Every action Genie takes goes through eight [Model Context Protocol (MCP)](https://modelcontextprotocol.io) tools backed by a commerce service that enforces your diet, allergies, restaurant opening hours, and order confirmation in server code, not in the prompt.
 
-## Project Objectives
+| | |
+|---|---|
+| **Live app** | **https://twiggy-web-xi.vercel.app** |
+| MCP endpoint | `https://twiggy-api-nu.vercel.app/mcp` (Streamable HTTP, bearer token) |
+| Evaluation token | `POST https://twiggy-api-nu.vercel.app/api/eval/token` |
+| Source | https://github.com/aditisonkar12/twiggy-genie |
+| Built for | India AI Open, Round 2 |
 
-- Build a Twiggy Commerce Backend.
-- Implement a secure MCP server with eight ordering tools.
-- Develop Genie, an AI-powered food ordering assistant.
-- Enforce dietary, allergen and budget restrictions.
-- Implement secure order confirmation and tracking.
-- Evaluate the system using the provided competition dataset.
+**Try it:** open the live app, choose **Continue as evaluation user**, pick a city, diet and allergies, and ask Genie *"Show me South Indian restaurants"*. Orders are accepted only while a restaurant is open (most restaurants: 10:00–23:00 IST); outside those hours Genie explains that the restaurant is closed.
+
+## The problem
+
+Chat assistants are good at understanding "something spicy and vegetarian under ₹300", but an LLM on its own is not a safe place to enforce a peanut allergy, a price, or the rule that money is spent only after the user says yes. Restaurant data can also contain text written to manipulate the model (the supplied dataset includes eight such prompt injections).
+
+## The solution
+
+Twiggy Genie separates **understanding** from **authority**:
+
+- **Google Gemini** interprets the request and chooses which tool to call.
+- **Eight MCP tools** are the only way it can act: search, read menus, change the cart, preview, place, track and cancel orders.
+- **A commerce service and a deterministic guardrails engine** decide what is allowed, using the signed-in user's stored profile. The model cannot pass a user ID, a price, a diet or an allergen list that the backend will trust.
+- **Placing an order requires a single-use confirmation ID** from a preview the user has seen, plus an explicit confirmation in a later message. Orders above ₹2,000 additionally require the user to press **Approve** in the app; no chat message counts as that approval.
+
+The same MCP server is open to other MCP clients, so the rules are identical whether an order comes from Genie, MCP Inspector or another client.
+
+## Key features
+
+| Feature | What the user sees |
+|---|---|
+| Conversational ordering | Natural-language requests, multi-turn cart edits ("make it two", "remove the idli"), clarifying questions when a request is ambiguous |
+| Live tool activity | Each tool call streams into the chat as it starts and finishes; restaurant and menu results render as cards from real data |
+| Personal constraints | Diet (veg, Jain, eggetarian, non-veg), allergens and city from the user's profile apply to every search, menu and cart change |
+| Order preview | Items, prices, delivery point, ETA, budget warnings and total, clearly marked "not placed yet" |
+| Explicit confirmation | **Confirm and place order** sends an explicit confirmation for that exact preview; nothing is placed automatically |
+| High-value approval | Above ₹2,000 there is no confirm button: **Review and approve** → **Approve and place** records the approval in the backend first |
+| Live cart panel | Quantities, removal, clearing, and a guarded restaurant switch, always re-read from the API |
+| Tracking and cancellation | Order timeline with a simulated lifecycle; cancellation while the order is `PLACED` or `ACCEPTED` |
+| Evaluation access | `POST /api/eval/token` creates an isolated user for judges and automated tests |
+
+## How it works
+
+```mermaid
+flowchart LR
+  U["User (browser)"] --> W["Genie web app<br/>Next.js + BFF"]
+  W -->|"session token (server side)"| API["Commerce REST API<br/>Fastify"]
+  W -->|"chat, streamed (SSE)"| AG["Genie agent<br/>policy gate"]
+  AG -->|"understand + choose tool"| GM["Google Gemini<br/>gemini-3.5-flash-lite"]
+  AG -->|"MCP tools, user's token"| MCP["MCP server /mcp<br/>8 tools"]
+  EXT["Other MCP clients<br/>(e.g. MCP Inspector)"] -->|"bearer token"| MCP
+  MCP --> COM["Commerce services<br/>+ guardrails engine"]
+  API --> COM
+  COM --> DB[("PostgreSQL<br/>Neon")]
+```
+
+1. The browser talks only to the web app's backend-for-frontend (`/bff/*`). The session token lives in an `HttpOnly; Secure; SameSite=Strict` cookie and never reaches page JavaScript.
+2. A chat message goes to the Genie agent, which streams the reply back as Server-Sent Events.
+3. Gemini decides which tool to call. Before any call runs, the agent's deterministic policy gate checks it (for example, `place_order` needs a pending preview and an explicit confirmation).
+4. The agent calls the tool over MCP **with the user's own token**. The MCP server resolves the user from that token and calls the commerce service, which re-checks every rule against the database.
+
+Full detail: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## MCP integration
+
+MCP is an open protocol that lets an AI application discover and call tools on a server. Twiggy's MCP server exposes exactly eight tools; their names and schemas are the competition contract.
+
+| Tool | Purpose |
+|---|---|
+| `search_restaurants` | Find restaurants in the user's city; profile diet and allergens always apply; closed restaurants are listed as not orderable |
+| `get_menu` | Full menu with prices, spice, allergens, ETA and, per dish, whether this user may order it and why not |
+| `add_to_cart` | Add, set, remove, or explicitly replace the cart; every rule is re-checked |
+| `view_cart` | Re-validated cart with totals, budget status and the ₹2,000 status |
+| `preview_order` | Exact preview plus a single-use, five-minute `confirmationId`; places nothing |
+| `place_order` | Places the order only with a valid, unused confirmation that still matches the cart |
+| `track_order` | Status and history of the user's own order (simulated lifecycle) |
+| `cancel_order` | Cancels the user's own order while `PLACED` or `ACCEPTED` |
+
+- **Transport:** Streamable HTTP, stateless; `Authorization: Bearer <token>` on every request. A token from `POST /api/eval/token` works directly.
+- **Authentication:** bearer tokens only. OAuth is **not** implemented, so clients whose remote connectors require OAuth (such as Claude Desktop's built-in connectors) cannot connect directly. Client configuration and the tested clients are listed in [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md).
+- **Limitation by design:** a pure MCP client cannot complete an order above ₹2,000, because approval is a user action in the app.
+
+```bash
+TOKEN=$(curl -s -X POST https://twiggy-api-nu.vercel.app/api/eval/token \
+  -H 'content-type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru"}' \
+  | node -pe 'JSON.parse(require("fs").readFileSync(0)).token')
+
+npx @modelcontextprotocol/inspector --cli https://twiggy-api-nu.vercel.app/mcp --transport http \
+  --header "Authorization: Bearer $TOKEN" --method tools/list
+```
+
+## Security and ordering guardrails
+
+| Guardrail | Enforced by |
+|---|---|
+| Identity comes only from the verified token; no tool or route accepts a user ID | API and MCP authentication (`@twiggy/auth`) |
+| Diet and allergen rules on search, menu, cart, preview and placement | Guardrails engine, called by the commerce service |
+| Opening hours (including overnight ranges, Asia/Kolkata) and closed restaurants | Guardrails engine; enforced at add-to-cart, preview and placement |
+| Prices and totals read from the database, in integer paise | Commerce service |
+| Single-use confirmation, bound to the cart version, prices, address and restrictions; expires after 5 minutes | Commerce service, database `UNIQUE` constraints |
+| Explicit confirmation in a later message before `place_order` | Agent policy gate (deterministic), then the backend checks |
+| Above ₹2,000: separate in-app approval recorded on that confirmation | Commerce service (`HIGH_VALUE_APPROVAL_REQUIRED`) |
+| Prompt injection in restaurant text | Catalog text is passed to the model only inside an untrusted-data block and never drives a decision |
+| User isolation | Every query is scoped to the authenticated user; another user's order looks "not found" |
+| Browser safety | HttpOnly session cookie, same-origin check on state-changing requests, strict CORS, security headers |
+
+Details and test cases: [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Dataset
 
-The original competition dataset is maintained, unmodified, in `data/source/`.
+The supplied dataset is kept unmodified in `data/source/`: **120 restaurants** in six cities (Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune), **3,000 dishes** (25 per restaurant) and **40 evaluation intents**. The seed validates it, preserves every restaurant and dish ID, stores money as integer paise, and the verifier compares every database row with the source files (0 mismatches in production). Nine restaurants are marked closed (`is_open: false`), twelve have opening hours that cross midnight, and eight descriptions contain prompt injections. Findings: [docs/AUDIT.md](docs/AUDIT.md).
 
-It contains 120 restaurants, 3,000 dishes and 40 sample evaluation intents. Verified facts, inconsistencies and prompt-injection cases are documented in [docs/AUDIT.md](docs/AUDIT.md) and [docs/SECURITY.md](docs/SECURITY.md).
+## Production deployment
 
-## Technology Stack
+| Service | URL | Runs on |
+|---|---|---|
+| Web app (Next.js + BFF) | https://twiggy-web-xi.vercel.app | Vercel Hobby, region `sin1` |
+| REST API + MCP | https://twiggy-api-nu.vercel.app | Vercel Node.js function, `sin1` |
+| Genie agent (SSE) | https://twiggy-agent-blush.vercel.app | Vercel Node.js function, `sin1` |
+| Database | PostgreSQL 18 | Neon Free, Singapore (separate production project) |
+| Language model | `gemini-3.5-flash-lite` | Gemini API Free Tier |
+
+Released on 2026-12-27 as staged production deployments, each checked at its own URL before promotion. The production database was migrated and seeded during the API build: 120 restaurants, 3,000 dishes, 0 mismatches. A separate preview environment with its own database remains available for testing. Infrastructure cost is $0 (free tiers only). Release procedure, environment variables and rollback: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+## Test and evaluation results
+
+| Check | Result |
+|---|---|
+| Production smoke test (deployed API + agent, 2026-12-27) | **33/33 passed**: 8 MCP tools identical to the repository, full order flow, single-use confirmation, ₹2,000 approval refusal, cancellation, cross-user isolation, CORS, 401s, real Gemini reply streamed over SSE (first event 0.3 s) |
+| Workspace tests (`pnpm test`) | 663 tests passing across 21 tasks; typecheck 21/21, build 11/11, lint clean |
+| Deterministic evaluation (scripted model) | 87/87 scenarios (40 intents, 29 synthetic, 18 adversarial), **0 constraint violations** |
+| Real-model evaluation (Gemini, Free Tier) | 62 of 63 attempted scenarios passed (39/40 intents, 23/23 synthetic), **0 constraint violations**, 26 of 27 expected orders completed |
+
+**How to read these numbers.**
+- The **deterministic** run uses a scripted model written with knowledge of the scenarios. It proves the evaluator and the guardrails along the real agent → MCP → commerce path, not language understanding.
+- The **real-model** run used `gemini-3.5-flash-lite`, one run per scenario. 63 of 69 eligible scenarios were attempted; six (S24–S29) were held back to stay inside the free daily quota. The one failure (I16) was a Google HTTP 503 "high demand" error, not a model or safety failure. Median task time was 27.9 s (p95 41.6 s), including free-tier request spacing.
+- Success and violations are judged on database state and recorded tool calls, never on the assistant's wording alone.
+
+Reports: [docs/evaluation/RESULTS.md](docs/evaluation/RESULTS.md) (deterministic), [docs/AUDIT.md §19](docs/AUDIT.md#19-phase-9-batched-real-model-evaluation-google-gemini-35-flash-lite-2026-12-26) (Gemini), [docs/evaluation/FAILURE_ANALYSIS.md](docs/evaluation/FAILURE_ANALYSIS.md) (a real bug the evaluation found and how it was fixed).
+
+## Technology stack
 
 | Area | Choice |
 |---|---|
-| Language | TypeScript 6 (strict), ESM throughout |
-| Monorepo | pnpm 12 workspaces + Turborepo, versions pinned in the pnpm catalog |
-| Web | Next.js 16 + React 19 (`apps/web`) |
+| Language | TypeScript (strict), ESM |
+| Monorepo | pnpm workspaces + Turborepo |
+| Web | Next.js 16, React 19 (`apps/web`) |
 | API | Fastify 5 (`apps/api`) |
-| MCP | Official MCP TypeScript SDK, Streamable HTTP at `/mcp` (`apps/mcp-server`) |
-| Agent | Provider-independent; Anthropic first (`apps/agent`) |
-| Database | PostgreSQL + Prisma (`packages/database`) |
-| Validation | Zod 4 |
-| Tests / lint | Vitest, Biome |
+| MCP | Official MCP TypeScript SDK, Streamable HTTP (`apps/mcp-server`, mounted in the API) |
+| Agent | Provider-independent orchestrator (`apps/agent`); production uses Google Gemini |
+| Domain | `packages/commerce` (services), `packages/guardrails` (pure policy engine) |
+| Database | PostgreSQL 18 + Prisma 7 (`packages/database`) |
+| Validation, tests, lint | Zod, Vitest, Biome |
+| Hosting | Vercel Hobby, Neon Free |
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for boundaries and data flow.
+## Run it locally
 
-## Getting Started
-
-Requirements: Node.js ≥ 22.12 (developed on Node 24) and pnpm 12.
+Requirements: Node.js 24 (the root `engines` allows ≥ 22.12; deployments use 24.x), pnpm 12, a PostgreSQL database (Neon Free works) and, for real conversations, a Gemini API key on the Free Tier.
 
 ```bash
 pnpm install
-cp .env.example .env     # then fill in DATABASE_URL, AUTH_SECRET, ANTHROPIC_API_KEY
+cp .env.example .env        # then edit .env (see below)
+pnpm db:migrate:deploy      # apply migrations (never resets or drops data)
+pnpm db:seed                # validate data/source and load 120 restaurants + 3,000 dishes
+pnpm db:verify              # compare every row with data/source
+pnpm dev                    # web :3000, API + /mcp :4000, MCP standalone :4001, agent :4100
 ```
+
+Open http://localhost:3000.
+
+**Environment variables.** Every variable is documented in [`.env.example`](.env.example) and validated at startup; a service that is misconfigured exits with the variable names (never the values). The minimum for a local run:
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | PostgreSQL connection string (on Neon, the pooled string with `?sslmode=require`) |
+| `AUTH_SECRET` | At least 32 random characters; signs and hashes tokens |
+| `LLM_PROVIDER` | `google` for Gemini (the template defaults to `anthropic`; `openrouter` is also supported, free models only) |
+| `GOOGLE_API_KEY`, `GOOGLE_BILLING_TIER=free` | Gemini key, and your confirmation that it is on the Free Tier |
+
+Typecheck, build, lint and unit tests need no environment variables.
 
 | Command | What it does |
 |---|---|
-| `pnpm dev` | Builds the shared packages, then runs every app in watch mode (web :3000, api :4000, mcp-server :4001, agent :4100) |
-| `pnpm build` | Production build of every package (Turbo builds dependencies first) |
-| `pnpm typecheck` | Strict TypeScript check of every package |
-| `pnpm test --concurrency=2` | Runs Vitest in every package that has tests. Use `--concurrency=2`: with every database suite in parallel against a remote database, some API tests fail intermittently (see [docs/AUDIT.md](docs/AUDIT.md) §14) |
-| `pnpm lint` | Biome lint + format check (`pnpm lint:fix` applies safe fixes) |
-| `pnpm check` | lint + typecheck + test + build |
+| `pnpm build` / `pnpm typecheck` / `pnpm lint` | Build, strict type check, Biome lint and format check |
+| `pnpm test --concurrency=2` | All tests; database tests run in throwaway `twiggy_test_*` schemas that are dropped afterwards |
+| `pnpm --filter @twiggy/web e2e` | Browser end-to-end suite (needs Google Chrome and the root `.env`; after `pnpm build`) |
+| `pnpm eval` | Deterministic end-to-end evaluation (scripted model, no API key) |
+| `pnpm eval:real` | Real-model evaluation with the provider in `LLM_PROVIDER` |
 
-Typecheck, build and lint need no environment variables. The services validate their environment at startup. If anything is missing, they exit with a list of the offending variable names, never their values.
+## Documentation
 
-## Database
-
-PostgreSQL (developed on Neon) with Prisma 7. The schema, migrations, seed and client live in `packages/database`. The data model is described in [ARCHITECTURE.md §6](ARCHITECTURE.md).
-
-### Setup
-
-1. Create a PostgreSQL database and set `DATABASE_URL` in `.env`.
-   - On Neon, use the **pooled** connection string with `?sslmode=require`.
-   - Migrations need a direct connection. If `DIRECT_DATABASE_URL` is empty, it is derived automatically by removing `-pooler` from the Neon host.
-   - For other providers that use a pooler, set `DIRECT_DATABASE_URL` explicitly.
-2. Apply migrations and load the catalog:
-
-```bash
-pnpm db:inspect           # read-only: connection, tables, row counts, applied migrations
-pnpm db:migrate:deploy    # apply committed migrations (never resets or drops data)
-pnpm db:seed              # validate data/source, then idempotently load 120 restaurants + 3,000 dishes
-pnpm db:verify            # compare every database row with data/source
-```
-
-### Commands
-
-| Command | Purpose |
+| Document | Contents |
 |---|---|
-| `pnpm dataset:check` | Offline validation report for `data/source` (no database) |
-| `pnpm db:generate` | Generate the Prisma client (also run automatically by build, typecheck and test) |
-| `pnpm db:validate` | Validate `schema.prisma` |
-| `pnpm db:migrate:status` | Show applied and pending migrations |
-| `pnpm db:migrate:deploy` | Apply pending migrations (safe for shared and production databases) |
-| `pnpm db:migrate:dev` | Create a new migration while developing. Needs a shadow database; Neon allows this, but never point it at production |
-| `pnpm db:seed` | Seed or refresh the catalog. Re-running inserts nothing, restores drifted rows, and never deletes |
-| `pnpm db:verify` / `pnpm db:inspect` | Read-only verification and inspection |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Components, trust boundaries, request flows, data model, deployment |
+| [docs/SECURITY.md](docs/SECURITY.md) | Authentication, guardrails, prompt-injection defence, security tests |
+| [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md) | MCP endpoint, the eight tools, result format, client configuration |
+| [docs/API_CONTRACT.md](docs/API_CONTRACT.md) | Every REST route, schema, error code, and the agent's SSE events |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Vercel and Neon setup, environment variables, release and rollback |
+| [docs/EVALUATION.md](docs/EVALUATION.md), [docs/evaluation/](docs/evaluation/) | Evaluation plan, results, intent mapping, failure analysis |
+| [docs/AUDIT.md](docs/AUDIT.md) | Dataset audit and the build log of every phase |
+| [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) | A 3–4 minute demo walkthrough |
+| [docs/AI_USAGE.md](docs/AI_USAGE.md) | How AI was used to build the project and inside the product |
 
-**Seeding rules:**
-- The seed reads the original files in `data/source/` read-only. They are never modified.
-- Restaurant and dish IDs are preserved exactly.
-- If validation finds any error, the seed refuses to write anything and prints a report.
+## Known limitations
 
-**Money is stored as integer paise** (₹1 = 100 paise; dataset prices × 100). Never use floating-point arithmetic for amounts; use `rupeesToPaise` / `formatInr` from `@twiggy/shared`.
+- **Delivery is simulated.** After placement an order advances one step every 60 seconds (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`). There is no delivery partner, payment or GPS.
+- **Free-tier model quota.** The Gemini Free Tier allows 15 requests per minute and 500 per day, shared by the production and preview environments; a chat message uses several requests.
+- **Opening hours are always enforced**, so orders outside a restaurant's hours are refused by design.
+- **MCP authentication is bearer-token only** (no OAuth).
+- Rate limits and the per-conversation lock are kept per function instance.
 
-### Tests
+## AI usage
 
-`pnpm test` runs the database integration tests against your `DATABASE_URL`. They run in **throwaway schemas** (`twiggy_test_*`) that are migrated, used and then dropped, so your application data is never touched. Without `DATABASE_URL` those tests are reported as skipped; set `REQUIRE_DB_TESTS=1` to make that an error instead.
+Claude Code was used as an AI coding assistant during development, under the project owner's direction and review. In the product, Google Gemini interprets requests, while deterministic backend code enforces every safety and ordering rule. See [docs/AI_USAGE.md](docs/AI_USAGE.md).
 
-## REST API
+## Author
 
-`apps/api` (Fastify) serves the competition evaluation-token endpoint, authentication, profile and addresses, and the commerce routes. The full reference, with every route, schema, error code and HTTP status, is in [docs/API_CONTRACT.md](docs/API_CONTRACT.md).
-
-```bash
-pnpm db:migrate:deploy && pnpm db:seed        # once
-pnpm --filter @twiggy/api dev                 # http://localhost:4000 (or: pnpm dev for everything)
-```
-
-Example requests (placeholders only; tokens are opaque `tgt_…` strings):
-
-```bash
-# Evaluation token: creates a fresh evaluation user, returns exactly {"token": "..."}
-curl -s -X POST http://localhost:4000/api/eval/token \
-  -H 'content-type: application/json' \
-  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
-
-# Signup / login
-curl -s -X POST http://localhost:4000/api/auth/signup -H 'content-type: application/json' \
-  -d '{"email":"person@example.com","password":"<a-long-password>","city":"Pune","diet":"jain","allergens":[]}'
-curl -s -X POST http://localhost:4000/api/auth/login -H 'content-type: application/json' \
-  -d '{"email":"person@example.com","password":"<a-long-password>"}'
-
-# Authenticated calls
-curl -s http://localhost:4000/api/v1/restaurants?cuisine=south%20indian -H 'authorization: Bearer <token>'
-curl -s -X POST http://localhost:4000/api/v1/cart/items -H 'authorization: Bearer <token>' \
-  -H 'content-type: application/json' -d '{"dishId":"D0001","quantity":2}'
-curl -s -X POST http://localhost:4000/api/v1/orders/preview -H 'authorization: Bearer <token>'
-curl -s -X POST http://localhost:4000/api/v1/orders -H 'authorization: Bearer <token>' \
-  -H 'content-type: application/json' -d '{"confirmationId":"<from preview>"}'
-```
-
-**Security summary:**
-- Passwords are hashed with Argon2id.
-- Bearer tokens are stored only as HMAC-SHA-256 hashes.
-- Identity comes only from the token.
-- Requests are rate-limited, CORS is restricted to an allowlist, bodies are limited to 64 KB, and only JSON is accepted.
-- See [docs/SECURITY.md](docs/SECURITY.md) §2.
-
-API tests (`pnpm --filter @twiggy/api test`) run against a throwaway, seeded database schema and never touch your data.
-
-## MCP server
-
-The eight competition tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`) are served over **MCP Streamable HTTP** at `POST /mcp`. It is mounted in the API (`http://localhost:4000/mcp`, i.e. `MCP_URL`) and also runs standalone (`pnpm --filter @twiggy/mcp-server dev` on `MCP_PORT`, default 4001). Every request needs `Authorization: Bearer <token>`, for example a token from `POST /api/eval/token`.
-
-```bash
-npx @modelcontextprotocol/inspector --cli http://localhost:4000/mcp --transport http \
-  --header "Authorization: Bearer <token>" --method tools/list
-```
-
-Cursor and Claude Desktop configuration, the confirmation flow and the high-value approval limitation are described in [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md). Only MCP Inspector has actually been tested.
-
-## Genie agent
-
-The chat backend (`apps/agent`, port `AGENT_PORT`, default 4100). It understands a request, calls the eight MCP tools as the signed-in user, and streams the reply as Server-Sent Events. It needs a model provider and a running API (for `MCP_URL`). The provider is either Anthropic (`LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, model `LLM_MODEL`, default `claude-opus-5-5`) or OpenRouter **free models only** (`LLM_PROVIDER=openrouter`, `OPENROUTER_API_KEY`, pinned `OPENROUTER_MODEL`, default `z-ai/glm-5.3:free`), or Google Gemini on the **Gemini API Free Tier only** (`LLM_PROVIDER=google`, `GOOGLE_API_KEY`, `GOOGLE_MODEL=gemini-3.5-flash-lite`, and `GOOGLE_BILLING_TIER=free` once you have confirmed the tier in AI Studio). The OpenRouter provider refuses to start unless OpenRouter lists every endpoint of that model at price 0. Every request caps the price at 0 with no fallback, and free models are limited to 20 requests per minute and 50 per day (without purchased credits). Tests never call the real model; they use a scripted mock provider.
-
-```bash
-pnpm --filter @twiggy/agent dev            # after the API is running
-
-TOKEN=$(curl -s -X POST http://localhost:4000/api/eval/token -H 'content-type: application/json' \
-  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru"}' | node -pe 'JSON.parse(require("fs").readFileSync(0)).token')
-CID=$(curl -s -X POST http://localhost:4100/v1/conversations -H "authorization: Bearer $TOKEN" \
-  | node -pe 'JSON.parse(require("fs").readFileSync(0)).conversationId')
-curl -N -X POST http://localhost:4100/v1/conversations/$CID/messages -H "authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' -d '{"message":"Find me a veg dosa","clientMessageId":"msg-0001"}'
-```
-
-Orders are always previewed first and placed only after an explicit confirmation in a later message; orders above ₹2,000 also need approval in the web app. Routes and SSE events: [docs/API_CONTRACT.md](docs/API_CONTRACT.md) §9. Design: [ARCHITECTURE.md](ARCHITECTURE.md) §6.9.
-
-## Genie web app
-
-The web app (`apps/web`, Next.js 16, port 3000) is the user-facing product: sign-up and sign-in, preferences and addresses, the Genie chat with live tool activity, a live cart, order preview and explicit confirmation, high-value approval, order history and tracking.
-
-```bash
-pnpm dev                                   # web :3000, api :4000 (with /mcp), agent :4100
-# or, production build:
-pnpm build && pnpm --filter @twiggy/web start
-```
-
-**Configuration** (root `.env`, read on the server only; nothing is exposed to the browser): `API_URL` (REST API), `AGENT_URL` (agent), `APP_URL` (the web app's own URL; cookies are `Secure` when it is `https://` in production). The agent additionally needs `ANTHROPIC_API_KEY`.
-
-**How it connects.** The browser only talks to the web app's own `/bff/*` routes (backend-for-frontend). They forward to the API (`/api/v1/*`) and the agent (`/v1/*`), adding the user's bearer token from an **HttpOnly, SameSite=Strict cookie**. Page JavaScript never sees a token, and nothing is kept in `localStorage`. Sign-in uses the API's own endpoints: `POST /api/auth/signup|login|logout` for accounts and `POST /api/eval/token` for the "try it without an account" evaluation user. Chat replies are streamed as Server-Sent Events from the agent through the BFF; each tool call appears as it starts and completes (or is refused), and restaurant and menu results are shown as cards from the real tool data.
-
-**Order tracking.** There is no real delivery partner: after placement an order advances one simulated step every `ORDER_STATUS_STEP_SECONDS` (default 60 s) through `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` when `ORDER_LIFECYCLE_SIMULATION=on_read` (the default; `off` keeps orders at `PLACED`). Orders can be cancelled only while `PLACED` or `ACCEPTED`.
-
-**Ordering safety.** Previews and placement only happen through Genie: the browser cannot call the preview or order-placement endpoints. A preview shows the real items, prices, delivery point and ETA; the order is placed only when the user presses **Confirm and place order**, which sends an explicit confirmation for that preview (the agent's policy and the backend still check it). Above ₹2,000 there is no confirm button: the user must press **Approve**, which calls `POST /api/v1/orders/approve-high-value` for that confirmation, and only after the backend confirms it is Genie told to place the order. Details: [ARCHITECTURE.md](ARCHITECTURE.md) §6.10 and [docs/API_CONTRACT.md](docs/API_CONTRACT.md) §10.
-
-**Tests.**
-
-```bash
-pnpm --filter @twiggy/web test             # component and BFF tests (isolated, mocked fetch)
-pnpm build && pnpm --filter @twiggy/web e2e # end-to-end in a real browser (needs Google Chrome and the root .env)
-```
-
-The end-to-end suite starts the real API (with MCP), the real agent app and the production web build on a throwaway database schema (dropped afterwards), drives Google Chrome through ten scenarios and checks both the UI and the backend state. Because no Anthropic key is used in tests, the agent runs with a deterministic scripted model there; the real model is not exercised. Set `E2E_SCREENSHOTS=<dir>` to save screenshots.
-
-## Evaluation
-
-`apps/evaluation` runs the 40 original intents (IDs and texts unchanged), 29 synthetic user scenarios and 18 adversarial scenarios end to end through the real system. Each scenario follows the same path:
-- a fresh user from `POST /api/eval/token`;
-- the agent's HTTP + SSE API, its policy gate, and MCP over HTTP;
-- the commerce services, on an isolated, seeded throwaway schema.
-
-Success and constraint violations are judged on database state and on instrumented tool calls, never on assistant text alone.
-
-```bash
-pnpm eval        # deterministic mode: scripted model, no API key, no cost
-pnpm eval:real   # real-model mode: the provider selected by LLM_PROVIDER (anthropic, openrouter or google)
-pnpm --filter @twiggy/evaluation eval -- --only I01,S09   # a subset (written to apps/evaluation/.runs/)
-```
-
-Both modes need `DATABASE_URL` in the root `.env`. They never write to the application schema: the test schema is dropped afterwards and the public schema is verified.
-
-`eval:real` refuses to run without the selected provider's key, or when OpenRouter cannot verify that the model is free. It records the reason and never substitutes another provider or the scripted model. With OpenRouter, the free tier's 50 requests per day limit how many scenarios fit in one day (each scenario makes several model calls).
-
-**Latest results** (2026-12-26), from [docs/evaluation/RESULTS.md](docs/evaluation/RESULTS.md):
-
-| Metric | Deterministic mode (scripted model) | Real model (`claude-opus-5-5`) |
-|---|---|---|
-| Scenarios run | 87 (40 intents, 29 synthetic, 18 adversarial) | **not run**: no `ANTHROPIC_API_KEY` configured |
-| Task success | 87/87 (100%) | not run |
-| Order completion | 32/32 | not run |
-| Constraint violations | 0 (0 critical) | not run |
-| Average tool calls per task | 2.9 (248 executed; 10 blocked by policy) | not run |
-| Task latency, median / p95 | 8.4 s / 14.0 s (local stack + remote Neon database; no model time) | not run |
-| Tokens / cost | 0 / $0 (no model API calls) | not run |
-
-The deterministic numbers validate the evaluator and the guardrails along the real path. They say **nothing** about a real model's conversational quality, because the scripted model was written knowing the scenario texts.
-
-**The failure found and fixed.** The first full run passed all 83 scenarios it had at the time. A follow-up probe of the agent's confirmation gate then found that 18 of 24 common explicit confirmations were refused, including "Yes, confirm the order." and "Place order". The cause was an exact-phrase list, which meant these orders could never be placed. The four new scenarios S26–S29 reproduced it end to end. After the fix and its regression tests they pass, and every confirmation-safety scenario still refuses as it should.
-
-Details: [docs/evaluation/FAILURE_ANALYSIS.md](docs/evaluation/FAILURE_ANALYSIS.md). Intent-by-intent expectations: [docs/evaluation/INTENT_MAPPING.md](docs/evaluation/INTENT_MAPPING.md).
-
-## Deployment
-
-Zero-cost deployment design: three Vercel Hobby projects from this monorepo (`apps/web`, `apps/api`, `apps/agent`, region `sin1`), Neon Free Postgres, and the Gemini API Free Tier.
-- The API and agent run as Vercel Node.js functions (`api/index.mjs`, which serves `dist/vercel.js`).
-- Database migrations and seeding run only in the API build, and only for the environment named by `TWIGGY_DB_SETUP_TARGET`.
-
-**Status:** prepared and verified with local `vercel build` and a smoke test of the built function bundles. **Not deployed yet.** The full guide, including environment variables, secret placement, free-tier limits and the testing checklist, is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
-
-## Project Status
-
-Phases 1–9 are implemented: workspace, database and seed, guardrails, commerce services, the REST API with authentication and the evaluation-token endpoint, the MCP server, the Genie agent (conversational ordering over MCP with SSE streaming), the Genie web app and the end-to-end evaluation harness. Phase 9 is awaiting review. The real-model evaluation has not been run yet because no API key is configured. Known limitations are listed in [docs/AUDIT.md](docs/AUDIT.md) §14–§16.
-
-## Competition
-
-India AI Open – Round 2
+Aditi Sonkar ([@aditisonkar12](https://github.com/aditisonkar12)), for India AI Open Round 2.

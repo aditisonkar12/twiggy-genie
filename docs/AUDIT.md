@@ -970,7 +970,9 @@ To finish, on the next quota day (after midnight Pacific), run `pnpm eval:real -
 - Text-based judgements use keyword rules.
 - Latency includes remote Neon round trips and the free-tier request spacing.
 
-## 20. Phase 10: zero-cost deployment preparation (2026-12-27): prepared, not deployed
+## 20. Phase 10: zero-cost deployment preparation (2026-12-27)
+
+> **Update:** this section records the preparation stage. Production was deployed on 2026-12-27 from commit `082bcff` (staged release, production smoke test 33/33); see `docs/DEPLOYMENT.md` §9.
 
 **Decisions (approved):**
 - **Hosting:** Vercel Hobby (three projects: `apps/web`, `apps/api`, `apps/agent`, region `sin1`), Neon Free (separate preview and production projects), Gemini Free Tier `gemini-3.5-flash-lite`.
